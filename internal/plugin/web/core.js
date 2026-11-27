@@ -16,6 +16,9 @@ const VIEW_PREFERENCE_PREFIX = "cpa-key-billing.view.v1.";
 
 const embedded = window.parent !== window;
 document.body.classList.toggle("embedded", embedded);
+// The server marks the page when only API key sign-in is offered; the embedded panel page keeps management key sign-in.
+const apiKeyOnly = !embedded && document.documentElement.dataset.billingApiKeyOnly === "true";
+document.documentElement.toggleAttribute("data-api-key-only", apiKeyOnly);
 // The first view of each role is its default.
 const ROLE_TABS = {
   admin: ["keys", "analysis", "request-events", "errors", "auth-files", "ai-providers", "settings"],
@@ -27,6 +30,7 @@ function roleTab(role, tab) { return ROLE_TABS[role].includes(tab) ? tab : ROLE_
 
 function parsePageRoute(value) {
   const [role, tab] = value.split("/");
+  if (apiKeyOnly && role !== "account") return null;
   return Object.hasOwn(ROLE_TABS, role) ? { role, tab: roleTab(role, tab) } : null;
 }
 
@@ -37,7 +41,7 @@ function pageRoute() {
     const stored = parsePageRoute(sessionStorage.getItem(PAGE_ROUTE_KEY) || "");
     if (stored) return stored;
   } catch (_) {}
-  return { role: "admin", tab: "keys" };
+  return apiKeyOnly ? { role: "account", tab: roleTab("account") } : { role: "admin", tab: "keys" };
 }
 
 function writePageRoute(role, tab) {

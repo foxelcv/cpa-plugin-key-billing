@@ -46,7 +46,7 @@ func TestRegisterDeclaresExpectedCapabilities(t *testing.T) {
 	}
 	if fields["state_file"].Type != "string" || fields["debug"].Type != "boolean" ||
 		fields["codex_fast_mode_billing"].Type != "boolean" || fields["allow_unpriced_models"].Type != "boolean" ||
-		fields["mask_api_key_view_emails"].Type != "boolean" || fields["allow_api_key_quota_reset"].Type != "boolean" ||
+		fields["mask_api_key_view_emails"].Type != "boolean" || fields["allow_api_key_quota_reset"].Type != "boolean" || fields["api_key_only_ui"].Type != "boolean" ||
 		fields["cny_per_usd"].Type != "number" || fields["cny_per_usd"].Default != float64(7) ||
 		fields["request_event_retention_days"].Type != "integer" || fields["request_event_retention_days"].Default != float64(365) ||
 		fields["routing"].Type != "object" || fields["enabled"].Name != "" {

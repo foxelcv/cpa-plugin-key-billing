@@ -7,7 +7,7 @@ func TestDecodeConfigDefaults(t *testing.T) {
 	if errDecode != nil {
 		t.Fatalf("DecodeConfig: %v", errDecode)
 	}
-	if !cfg.Enabled || cfg.Debug || cfg.CodexFastModeBilling || cfg.AllowUnpricedModels || cfg.MaskAPIKeyViewEmails || cfg.AllowAPIKeyQuotaReset ||
+	if !cfg.Enabled || cfg.Debug || cfg.CodexFastModeBilling || cfg.AllowUnpricedModels || cfg.MaskAPIKeyViewEmails || cfg.AllowAPIKeyQuotaReset || cfg.APIKeyOnlyUI ||
 		cfg.RequestEventRetentionDays != 365 || cfg.CNYPerUSD != 7 || cfg.StateFile != DefaultStateFile {
 		t.Fatalf("config = %+v", cfg)
 	}
@@ -19,9 +19,9 @@ func TestDecodeConfigDefaults(t *testing.T) {
 		t.Fatalf("routing = %+v, error = %v", cfg.Routing, errDecode)
 	}
 	cfg, errDecode = DecodeConfig([]byte("enabled: true\ndebug: true\ncodex_fast_mode_billing: true\nallow_unpriced_models: true\n" +
-		"mask_api_key_view_emails: true\nallow_api_key_quota_reset: true\ncny_per_usd: 7.2\nrequest_event_retention_days: 30\n"))
+		"mask_api_key_view_emails: true\nallow_api_key_quota_reset: true\napi_key_only_ui: true\ncny_per_usd: 7.2\nrequest_event_retention_days: 30\n"))
 	if errDecode != nil || !cfg.Debug || !cfg.CodexFastModeBilling || !cfg.AllowUnpricedModels || !cfg.MaskAPIKeyViewEmails ||
-		!cfg.AllowAPIKeyQuotaReset || cfg.CNYPerUSD != 7.2 || cfg.RequestEventRetentionDays != 30 {
+		!cfg.AllowAPIKeyQuotaReset || !cfg.APIKeyOnlyUI || cfg.CNYPerUSD != 7.2 || cfg.RequestEventRetentionDays != 30 {
 		t.Fatalf("config = %+v, error = %v", cfg, errDecode)
 	}
 }

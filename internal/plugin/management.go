@@ -182,6 +182,10 @@ func (a *App) handleManagement(raw []byte) ([]byte, error) {
 	}
 
 	if req.Method == http.MethodGet && path == resourceBase+resourceUIPath {
+		body := uiHTML
+		if a.store.Config().APIKeyOnlyUI {
+			body = uiHTMLAPIKeyOnly
+		}
 		return OKEnvelope(ManagementResponse{
 			StatusCode: http.StatusOK,
 			Headers: http.Header{
@@ -195,7 +199,7 @@ func (a *App) handleManagement(raw []byte) ([]byte, error) {
 						"font-src https://cdn.jsdelivr.net; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
 				},
 			},
-			Body: uiHTML,
+			Body: body,
 		})
 	}
 	if path != resourceBase && strings.HasPrefix(path, resourceBase+"/") {

@@ -28,7 +28,7 @@ function updateThemeButtons() {
 
 async function setLoginMode(mode, preserveError) {
   const ticket = ++loginModeRequest;
-  loginMode = mode === "account" ? "account" : "admin";
+  loginMode = mode === "account" || apiKeyOnly ? "account" : "admin";
   const route = pageRoute();
   writePageRoute(loginMode, route.role === loginMode ? route.tab : roleTab(loginMode));
   const account = loginMode === "account";
@@ -110,9 +110,15 @@ $("gate-form").onsubmit = (event) => {
   submitLogin();
 };
 $("gate-mode-admin").onclick = () => setLoginMode("admin");
+if (apiKeyOnly) {
+  $("gate-mode-admin").hidden = true;
+  $("gate-title").dataset.i18n = "ui.api_key_usage";
+  setText($("gate-title"), m("ui.api_key_usage"));
+}
 $("gate-mode-account").onclick = () => setLoginMode("account");
 
 async function startAdmin(key) {
+  if (apiKeyOnly) throw new Error(m("ui.enter_an_api_key"));
   setText(document.querySelector("title"), PRODUCT_NAME);
   const generation = sessionGeneration;
   currentRole = "admin";

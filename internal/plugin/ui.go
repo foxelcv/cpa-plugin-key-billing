@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"bytes"
 	"embed"
 	"encoding/base64"
 	"encoding/json"
@@ -11,6 +12,9 @@ import (
 var uiFiles embed.FS
 
 var uiHTML = buildUI()
+
+// uiHTMLAPIKeyOnly marks the root element so the standalone page offers only API key sign-in.
+var uiHTMLAPIKeyOnly = bytes.Replace(uiHTML, []byte(`<html lang="en">`), []byte(`<html lang="en" data-billing-api-key-only="true">`), 1)
 
 var pluginLogo = "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(pluginIconSVG))
 

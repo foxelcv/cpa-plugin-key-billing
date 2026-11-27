@@ -24,6 +24,7 @@ type Config struct {
 	CNYPerUSD                 ExchangeRate  `yaml:"cny_per_usd"`
 	MaskAPIKeyViewEmails      bool          `yaml:"mask_api_key_view_emails"`
 	AllowAPIKeyQuotaReset     bool          `yaml:"allow_api_key_quota_reset"`
+	APIKeyOnlyUI              bool          `yaml:"api_key_only_ui"`
 	Routing                   RoutingConfig `yaml:"routing"`
 }
 

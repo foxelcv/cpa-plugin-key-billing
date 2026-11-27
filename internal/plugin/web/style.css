@@ -745,6 +745,8 @@ button.inline-icon-button.copied, button.inline-icon-button.copied:hover { color
 .count-badge:empty { display: none; }
 .gate .tabs { margin: 18px 0; }
 .gate .tabs > button { min-height: 36px; font-size: 14px; }
+:root[data-api-key-only] .gate .tabs { display: none; }
+:root[data-api-key-only] #gate-form { margin-top: 18px; }
 .gate .field { gap: 6px; color: var(--text-primary); font-size: 13px; font-weight: 500; }
 .gate .field input { width: 100%; min-height: 42px; padding: 8px 11px; font-size: 14px; }
 .remember-row { display: flex; align-items: center; gap: 8px; margin: 12px 0; color: var(--text-secondary); cursor: pointer; }

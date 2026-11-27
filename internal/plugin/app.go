@@ -190,6 +190,12 @@ func (a *App) registration() Registration {
 					Description: "Allow API key users to reset Codex and Claude auth file quotas using upstream resets",
 				},
 				{
+					Name:        "api_key_only_ui",
+					Default:     defaults.APIKeyOnlyUI,
+					Type:        "boolean",
+					Description: "Offer only API key sign-in on the standalone page; the page embedded in the management panel is unchanged",
+				},
+				{
 					Name:        "request_event_retention_days",
 					Default:     defaults.RequestEventRetentionDays,
 					Type:        "integer",
