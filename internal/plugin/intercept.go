@@ -134,6 +134,13 @@ func (a *App) interceptBeforeAuth(raw []byte) ([]byte, error) {
 		}
 	}
 
+	// Token counting generates nothing and is never billed, so an unpriced model
+	// (Claude Code probes count_tokens with legacy model names) must not be refused
+	// and must not occupy a concurrency slot.
+	if isTokenCountEndpoint(endpoint) {
+		return OKEnvelope(RequestInterceptResponse{})
+	}
+
 	price, model, priceErr := a.store.ResolveModelPrice(req.Model, req.RequestedModel, true)
 	if priceErr != nil {
 		return OKEnvelope(priceRefusal(req.SourceFormat, "price_storage_error", "Failed to load model pricing. Please try again later."))
@@ -458,4 +465,8 @@ func priceRefusal(format, code, message string) RequestInterceptResponse {
 		ResponseHeaders: http.Header{"Content-Type": {"application/json"}},
 		ResponseBody:    refusalBody(format, kind, message),
 	}
+}
+
+func isTokenCountEndpoint(endpoint string) bool {
+	return strings.HasSuffix(strings.TrimRight(endpoint, "/"), "/count_tokens")
 }
