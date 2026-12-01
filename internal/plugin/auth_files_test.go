@@ -424,9 +424,9 @@ func TestAuthQuotaReset(t *testing.T) {
 		{"account", 204, "", 200},
 		{"masked name", 204, "", 200},
 		{"non-JSON success", 200, "accepted", 200},
-		{"no credits", 409, `{"error":{"message":"No reset credits available"}}`, 502},
-		{"expired credentials", 401, `{"error":{"message":"dummy-upstream-token expired"}}`, 502},
-		{"transport failure", 0, "", 502},
+		{"no credits", 409, `{"error":{"message":"No reset credits available"}}`, 424},
+		{"expired credentials", 401, `{"error":{"message":"dummy-upstream-token expired"}}`, 424},
+		{"transport failure", 0, "", 424},
 		{"permission disabled", 0, "", 403},
 		{"unknown key", 0, "", 401},
 		{"invalid reset ID", 0, "", 400},
@@ -542,7 +542,7 @@ func TestAuthQuotaReset(t *testing.T) {
 				t.Fatalf("status = %d, want %d: %s", response.StatusCode, tc.want, response.Body)
 			}
 			wantCalls := 0
-			if tc.want == 200 || tc.want == 502 {
+			if tc.want == 200 || tc.want == 424 {
 				wantCalls = 1
 			}
 			if reads != wantCalls || consumes != wantCalls {

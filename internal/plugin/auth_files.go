@@ -72,7 +72,9 @@ func (a *App) authQuota(req ManagementRequest, access viewAccess) ManagementResp
 	}
 	quota, errQuota := a.fetchAuthQuota(req.HostCallbackID, *selected)
 	if errQuota != nil {
-		return viewDetailedError(access, http.StatusBadGateway, "quota_failed", errQuota)
+		// 424 rather than 502: reverse proxies such as Cloudflare Tunnel replace
+		// 502 bodies with their own page, hiding the upstream reason.
+		return viewDetailedError(access, http.StatusFailedDependency, "quota_failed", errQuota)
 	}
 	if errSave := a.saveQuotaQuery(*selected, quota); errSave != nil {
 		return viewErrorResponse(access, errSave)
@@ -128,7 +130,7 @@ func (a *App) authQuotaReset(req ManagementRequest, access viewAccess) Managemen
 	}
 	cleared, errReset := a.resetAuthQuota(req.HostCallbackID, *selected, resetID)
 	if errReset != nil {
-		return viewDetailedError(access, http.StatusBadGateway, "reset_failed", errReset)
+		return viewDetailedError(access, http.StatusFailedDependency, "reset_failed", errReset)
 	}
 	return viewJSON(access, http.StatusOK, map[string]bool{"reset": true, "cooldown_cleared": cleared})
 }

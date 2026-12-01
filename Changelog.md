@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.4.3
+
+- Quota refresh and reset failures return HTTP 424 instead of 502, so the upstream reason reaches the page through Cloudflare Tunnel.
+- Claude setup-token quota refresh works with CPA v8.1.7-37+, which answers /api/oauth/usage for setup tokens with a 1-token probe and the observed rate-limit headers.
+
 ## v1.5.4
 
 ### 升级须知
