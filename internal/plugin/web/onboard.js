@@ -105,6 +105,9 @@ function applyPreset(id) {
   const form = onboard.form;
   form.preset = preset.id;
   for (const field of PRESET_FIELDS) form[field] = structuredClone(preset[field] ?? (field === "tags" ? [] : ""));
+  // A preset's plan or panel group may not exist on this CPA; leave it unset instead of failing on Run.
+  if (!planID(form.plan)) form.plan = "";
+  if (form.panel_group && !onboard.ctx.panelGroups.some((g) => g.id === form.panel_group)) form.panel_group = "";
 }
 
 function newForm() {
@@ -282,7 +285,7 @@ function validateForm() {
   const limit = String(form.concurrency ?? "").trim();
   if (limit && (!/^\d+$/.test(limit) || Number(limit) > 10000)) throw new UIError(m("ui.concurrency_limit_must_be_an_integer_from_0_to_10000"));
   if (form.sub_mode === "fixed" && !/^\d{4}-\d{2}-\d{2}$/.test(form.sub_start || "")) throw new UIError(m("ui.onboard_sub_start_required"));
-  if (form.plan && !planID(form.plan)) throw new UIError(m("ui.onboard_plan_missing_value", { v0: form.plan }));
+  if (form.plan && !planID(form.plan)) form.plan = "";
   for (const entry of onboardEntries()) if (!/^[\w.+@-]+$/u.test(entry.cg)) throw new UIError(m("ui.onboard_bad_group_value", { v0: entry.cg }));
 }
 

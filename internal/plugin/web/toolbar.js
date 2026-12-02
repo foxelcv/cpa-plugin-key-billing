@@ -99,6 +99,7 @@ function updateRefreshControls() {
   const label = page ? m("ui.refresh_value", { v0: TAB_LABELS[currentTab] }) : m("ui.refresh");
   setTextAttribute(button, "data-tip", setTextAttribute(button, "aria-label", label));
   $("auto-refresh").classList.toggle("hidden", !page?.autoRefresh);
+  $("onboard-open").classList.toggle("hidden", currentRole === "account");
   setText($("auto-refresh").querySelector(".refresh-interval"), !seconds ? "" : seconds < 60 ? seconds + "s" : seconds / 60 + "min");
   schedulePageRefresh(page, loading);
 }
@@ -217,6 +218,8 @@ function scheduleToolbarLayout() { if (!toolbarLayoutFrame) toolbarLayoutFrame =
 
 $("page-refresh").append(actionIcon("refresh"));
 $("page-refresh").onclick = () => refreshPage();
+$("onboard-open").prepend(actionIcon("file-key"));
+$("onboard-open").onclick = () => guard(openOnboardDialog);
 $("auto-refresh").append(el("span", { class: "refresh-interval" }), actionIcon("chevron-down", "menu-chevron"));
 attachChoiceMenu($("auto-refresh"), {
   label: m("ui.auto_refresh_interval"),

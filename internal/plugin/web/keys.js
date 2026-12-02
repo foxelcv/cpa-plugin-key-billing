@@ -422,7 +422,6 @@ function cpamcLabels() {
 
 function keyActions() {
   return [
-    { label: m("ui.onboard_title"), icon: "file-key", run: () => guard(openOnboardDialog) },
     ...(embedded ? [{ label: m("ui.import_labels"), icon: "import", run: openLabelImport }] : []),
     { label: m("ui.reset_all_quotas"), icon: "rotate-cw-clock", danger: true, run: confirmQuotaReset }
   ];
