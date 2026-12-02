@@ -301,8 +301,17 @@
       <div class="row dialog-actions"> <button id="price-cancel" data-i18n="ui.cancel">Cancel</button> <button id="price-save" class="primary" data-i18n="ui.save">Save</button> </div>
     </dialog>
 
+    <dialog id="onboard-dialog" class="settings-dialog onboard-dialog" aria-labelledby="onboard-title">
+      <h2 id="onboard-title" data-i18n="ui.onboard_title">One-click onboarding</h2>
+      <div id="onboard-content"></div>
+      <div class="dialog-actions">
+        <button id="onboard-close" type="button" data-i18n="ui.close">Close</button>
+        <button id="onboard-preview" type="button" data-i18n="ui.onboard_preview">Preview</button>
+        <button id="onboard-run" type="button" class="primary" data-i18n="ui.onboard_run">Run</button>
+      </div>
+    </dialog>
     <dialog id="use-key-dialog" class="settings-dialog use-key-dialog" aria-labelledby="use-key-title">
-      <h2 id="use-key-title" data-i18n="ui.use_api_key">Use API key</h2>
+      <h2 id="use-key-title" data-i18n="ui.use_api_key">Use key</h2>
       <div id="use-key-content"></div>
       <div class="row dialog-actions">
         <button id="use-key-close" type="button" data-i18n="ui.close">Close</button>
@@ -453,6 +462,7 @@
       /*table-selection.js*/
       /*keys.js*/
       /*use-key.js*/
+      /*onboard.js*/
       /*routing.js*/
       /*quota.js*/
       /*plans.js*/

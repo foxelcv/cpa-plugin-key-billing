@@ -324,3 +324,13 @@ func withRepository[T any](s *Store, fn func(Repository) (T, error)) (T, error) 
 	}
 	return fn(s.repo)
 }
+
+// DataDir is the directory holding the billing database; small plugin-owned files live beside it.
+func (s *Store) DataDir() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.path == "" {
+		return ""
+	}
+	return filepath.Dir(s.path)
+}

@@ -123,6 +123,8 @@ var managementEndpoints = []managementEndpoint{
 	{http.MethodGet, routeAIProviders, "View configured AI providers", func(a *App, req ManagementRequest) ManagementResponse { return a.aiProviders(req, viewAccess{}) }},
 	{http.MethodPost, routeAIProviderNote, "Set AI provider note", (*App).setAIProviderNote},
 	{http.MethodPost, routeAIProviderBalance, "Sync AI provider balance", (*App).syncAIProviderBalance},
+	{http.MethodGet, routeOnboardPresets, "View one-click onboarding presets", (*App).getOnboardPresets},
+	{http.MethodPut, routeOnboardPresets, "Save one-click onboarding presets", (*App).putOnboardPresets},
 }
 
 type resourceEndpoint struct {

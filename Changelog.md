@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.6.0
+
+- Keys page: new "One-click onboarding" action. Pick new accounts (accounts with no note and on no key whitelist; "Show all" lists the rest), then set the key mode (one shared key or one per account), credential group, label (`{cg}专用--{date}`), concurrency, plan, panel group, auth mode, subscription start, countdown days, trial and team/pro tags. Preview shows the new note next to the old one; Run adds or reuses the key, binds the credential group, writes each account's note and subscription, syncs the key into the plugin, sets label, concurrency, whitelist and plan, then optionally sends a test request and checks it hit a whitelisted account. A single new key opens the "Use key" dialog when done.
+- Snapshots: built-in Team (start today, monthly, no end) and Pro (30-day countdown); custom snapshots can be saved from the form or copied from an existing account's subscription (for example a team that follows its upstream start date), updated, deleted and set as default. Stored by the plugin in `cpa-key-billing-onboard-presets.json` next to the database (`GET`/`PUT /onboard/presets`).
+
 ## 1.5.5.0
 
 - Keys list: a "Use key" action opens a setup dialog with Claude Code, Codex CLI and OpenCode configs per OS (copy buttons), the base URL, the visitor usage page link, a "Copy full guide" text ready to send, and a CC Switch import link (ccswitch://, no balance script yet).

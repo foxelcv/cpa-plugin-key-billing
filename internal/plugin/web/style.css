@@ -1842,3 +1842,20 @@ button.column-setting-handle { align-self: stretch; width: 32px; cursor: grab; t
 .use-key-link-row a.button:hover { border-color: var(--border-hover); background: var(--bg-hover); }
 .use-key-links p { margin: 0; }
 .use-key-file p { margin: 0; }
+
+/* One-click onboarding dialog */
+.onboard-dialog { width: min(860px, calc(100vw - 32px)); }
+.onboard-dialog #onboard-content { display: grid; gap: 12px; }
+.onboard-presets { align-items: end; flex-wrap: wrap; gap: 10px; }
+.onboard-head { justify-content: space-between; align-items: center; }
+.onboard-accounts { max-height: 220px; overflow: auto; border: 1px solid var(--border-color); border-radius: 8px; padding: 6px 10px; display: grid; gap: 4px; }
+.onboard-account { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.onboard-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.onboard-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px 14px; }
+.onboard-grid .row { gap: 6px; }
+.onboard-preview { display: grid; gap: 2px; word-break: break-all; }
+.onboard-steps { max-height: 200px; overflow: auto; display: grid; gap: 2px; }
+.onboard-steps:empty { display: none; }
+.onboard-step.ok { color: var(--success-color, #16a34a); }
+.onboard-step.bad { color: var(--error-color); }
+.onboard-step.warn { color: var(--warning-color, #d97706); }

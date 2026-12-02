@@ -124,6 +124,7 @@ func TestManagementRegistrationExposesOnlyCurrentEndpoints(t *testing.T) {
 		"GET /plugin-logs", "DELETE /plugin-logs", "GET /auth-files", "GET /auth-files/quota",
 		"POST /auth-files/quota/reset", "GET /auth-files/history", "GET /usage/models",
 		"GET /ai-providers", "POST /ai-providers/balance", "POST /ai-providers/note",
+		"GET /onboard/presets", "PUT /onboard/presets",
 	} {
 		wantRoutes[value] = false
 	}
