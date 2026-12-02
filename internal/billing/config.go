@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"net/url"
 	"strings"
 	"time"
 
@@ -25,6 +26,7 @@ type Config struct {
 	MaskAPIKeyViewEmails      bool          `yaml:"mask_api_key_view_emails"`
 	AllowAPIKeyQuotaReset     bool          `yaml:"allow_api_key_quota_reset"`
 	APIKeyOnlyUI              bool          `yaml:"api_key_only_ui"`
+	PublicBaseURL             string        `yaml:"public_base_url"`
 	Routing                   RoutingConfig `yaml:"routing"`
 }
 
@@ -94,6 +96,13 @@ func (c Config) normalized() (Config, error) {
 	}
 	if c.RequestEventRetentionDays < 1 || c.RequestEventRetentionDays > maxRetentionDays {
 		return Config{}, fmt.Errorf("request_event_retention_days must be an integer from 1 to 106751")
+	}
+	c.PublicBaseURL = strings.TrimRight(strings.TrimSpace(c.PublicBaseURL), "/")
+	if c.PublicBaseURL != "" {
+		parsed, errURL := url.Parse(c.PublicBaseURL)
+		if errURL != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+			return Config{}, fmt.Errorf("public_base_url must be an http or https address such as https://cpa.example.com")
+		}
 	}
 	if !c.CNYPerUSD.valid() {
 		return Config{}, fmt.Errorf("cny_per_usd must be a positive number")

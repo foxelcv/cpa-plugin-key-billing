@@ -266,6 +266,12 @@ function renderKeys() {
           { class: "small" },
           el("button", {
             class: "link",
+            text: m("ui.use_api_key"),
+            disabled: deleted || !view.in_config,
+            onclick: () => guard(() => openUseKeyDialog(view))
+          }),
+          el("button", {
+            class: "link",
             text: m("ui.reset"),
             disabled: deleted || view.unlimited || saving,
             onclick: () =>

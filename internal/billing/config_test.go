@@ -47,3 +47,24 @@ func TestDecodeConfigRejectsUnknownFieldsAndExtraDocuments(t *testing.T) {
 		})
 	}
 }
+
+func TestConfigPublicBaseURL(t *testing.T) {
+	for _, tc := range []struct {
+		in, want string
+		bad      bool
+	}{
+		{"", "", false},
+		{" https://cpa.example.com/ ", "https://cpa.example.com", false},
+		{"http://10.0.0.1:8317", "http://10.0.0.1:8317", false},
+		{"cpa.example.com", "", true},
+		{"ftp://cpa.example.com", "", true},
+		{"https://cpa.example.com/?x=1", "", true},
+	} {
+		c := DefaultConfig()
+		c.PublicBaseURL = tc.in
+		got, err := c.normalized()
+		if tc.bad != (err != nil) || (!tc.bad && got.PublicBaseURL != tc.want) {
+			t.Fatalf("%q: got %q err %v", tc.in, got.PublicBaseURL, err)
+		}
+	}
+}

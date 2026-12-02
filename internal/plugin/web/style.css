@@ -1828,3 +1828,17 @@ button.column-setting-handle { align-self: stretch; width: 32px; cursor: grab; t
 .modality-icon { display: inline-flex; align-items: center; vertical-align: middle; }
 .modality-icon .lucide-icon { width: 1em; height: 1em; }
 .num .modality-pair { width: 100%; }
+
+.use-key-dialog { width: min(860px, calc(100vw - 32px)); }
+.use-key-dialog #use-key-content { display: grid; gap: 12px; margin-top: 12px; }
+.use-key-dialog .tabs { flex-wrap: wrap; }
+.use-key-files { display: grid; gap: 12px; }
+.use-key-file { display: grid; gap: 6px; }
+.use-key-file-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.use-key-code { margin: 0; padding: 10px 12px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--control-bg); white-space: pre; overflow-x: auto; font-size: 12px; line-height: 1.5; max-height: 320px; }
+.use-key-links { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border-color); }
+.use-key-link-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.use-key-link-row a.button { display: inline-flex; align-items: center; min-height: 35px; padding: 6px 12px; border: 1px solid var(--control-border); border-radius: var(--button-radius, var(--radius-md)); background: var(--control-bg); color: var(--text-primary); text-decoration: none; }
+.use-key-link-row a.button:hover { border-color: var(--border-hover); background: var(--bg-hover); }
+.use-key-links p { margin: 0; }
+.use-key-file p { margin: 0; }

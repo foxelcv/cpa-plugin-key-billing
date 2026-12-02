@@ -196,6 +196,12 @@ func (a *App) registration() Registration {
 					Description: "Offer only API key sign-in on the standalone page; the page embedded in the management panel is unchanged",
 				},
 				{
+					Name:        "public_base_url",
+					Default:     defaults.PublicBaseURL,
+					Type:        "string",
+					Description: "Public CPA address used in the API key setup guide and share links; empty uses the address the panel is opened from",
+				},
+				{
 					Name:        "request_event_retention_days",
 					Default:     defaults.RequestEventRetentionDays,
 					Type:        "integer",

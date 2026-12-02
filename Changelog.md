@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.5.0
+
+- Keys list: a "Use key" action opens a setup dialog with Claude Code, Codex CLI and OpenCode configs per OS (copy buttons), the base URL, the visitor usage page link, a "Copy full guide" text ready to send, and a CC Switch import link (ccswitch://, no balance script yet).
+- New setting `public_base_url`: the address used in that dialog and its links; empty uses the address the panel is opened from.
+
 ## 1.5.4.3
 
 - Quota refresh and reset failures return HTTP 424 instead of 502, so the upstream reason reaches the page through Cloudflare Tunnel.
