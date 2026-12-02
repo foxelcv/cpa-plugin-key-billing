@@ -149,7 +149,7 @@ func TestManagementRegistrationExposesOnlyCurrentEndpoints(t *testing.T) {
 		"/ui": false, "/profile": false, "/subscription": false, "/routing": false, "/currency": false, "/prices": false,
 		"/analysis": false, "/analysis/speed": false, "/events": false, "/errors": false,
 		"/auth-files": false, "/auth-files/quota": false, "/auth-files/quota/reset": false, "/auth-files/history": false,
-		"/usage/models": false, "/ai-providers": false,
+		"/usage/models": false, "/ai-providers": false, "/cache-status": false,
 	}
 	if len(registration.Resources) != len(wantResources) {
 		t.Fatalf("resources = %d, want %d: %+v", len(registration.Resources), len(wantResources), registration.Resources)

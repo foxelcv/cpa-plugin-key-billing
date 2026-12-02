@@ -457,3 +457,41 @@ func asciiLower(value string) string {
 	}
 	return string(bytes)
 }
+
+// SessionCacheEvents returns a session's recent events newest first; the at index bounds the scan.
+func (d *DB) SessionCacheEvents(sessionIDs []string, since time.Time, limit int) ([]billing.CacheSessionEvent, error) {
+	if len(sessionIDs) == 0 {
+		return []billing.CacheSessionEvent{}, nil
+	}
+	args := []any{nanos(since)}
+	for _, id := range sessionIDs {
+		args = append(args, id)
+	}
+	args = append(args, limit)
+	rows, err := d.db.Query(`
+		SELECT at, scope, endpoint, failed, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens
+		FROM request_events
+		WHERE at >= ? AND json_extract(execution_json, '$.session_id') IN (?`+strings.Repeat(", ?", len(sessionIDs)-1)+`)
+		ORDER BY at DESC, id DESC
+		LIMIT ?`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("Read session cache events: %w", err)
+	}
+	defer rows.Close()
+	events := []billing.CacheSessionEvent{}
+	for rows.Next() {
+		var (
+			at           int64
+			event        billing.CacheSessionEvent
+			endpoint     sql.NullString
+			cacheWrite1h sql.NullInt64
+		)
+		if err := rows.Scan(&at, &event.Scope, &endpoint, &event.Failed, &event.CacheRead, &event.CacheWrite, &cacheWrite1h); err != nil {
+			return nil, fmt.Errorf("Read session cache event: %w", err)
+		}
+		event.At = time.Unix(0, at).UTC()
+		event.Endpoint, event.CacheWrite1h = endpoint.String, cacheWrite1h.Int64
+		events = append(events, event)
+	}
+	return events, rows.Err()
+}

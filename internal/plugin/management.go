@@ -54,6 +54,7 @@ const (
 	routeAIProviders            = "/ai-providers"
 	routeAIProviderBalance      = "/ai-providers/balance"
 	routeAIProviderNote         = "/ai-providers/note"
+	routeCacheStatus            = "/cache-status"
 )
 
 type managementEndpoint struct {
@@ -154,6 +155,7 @@ var resourceEndpoints = []resourceEndpoint{
 	{routeAuthFileHistory, (*App).authFileHistory},
 	{routeUsageModels, (*App).usageModels},
 	{routeAIProviders, (*App).aiProviders},
+	{routeCacheStatus, (*App).cacheStatus},
 }
 
 func managementRegistration() ManagementRegistrationResponse {

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.7.0
+
+- New API-key resource `GET /v0/resource/plugins/cpa-key-billing/cache-status?session_id=<Claude Code session ID>` (Bearer client key). Returns the session's prompt cache `expires_at`, `ttl_seconds` (3600 when the session wrote 1h cache, else 300), `refreshed_at`/`refreshed_by` (client or keepalive), last client request and last keepalive ping with its cache read. Built from the plugin's own request events over the last 6 hours, so server-side keepalive pings (empty scope and endpoint) count; a ping that read no cache does not extend expiry. Only sessions that carry a request from the caller's own key are returned; anything else is 404.
+
 ## 1.5.6.1
 
 - One-click onboarding moved to a toolbar button next to Refresh (management views only).

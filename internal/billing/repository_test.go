@@ -260,3 +260,20 @@ func (r *memoryRepository) EventKeys(from, to, since time.Time) ([]EventKey, err
 	}
 	return keys, nil
 }
+
+func (r *memoryRepository) SessionCacheEvents(sessionIDs []string, since time.Time, limit int) ([]CacheSessionEvent, error) {
+	events := []CacheSessionEvent{}
+	for i := len(r.requestEvents) - 1; i >= 0 && len(events) < limit; i-- {
+		entry := r.requestEvents[i]
+		if entry.At.Before(since) || entry.Execution == nil || !slices.Contains(sessionIDs, entry.Execution.SessionID) {
+			continue
+		}
+		var write1h int64
+		if entry.Cost.CacheWrite1hTokens != nil {
+			write1h = *entry.Cost.CacheWrite1hTokens
+		}
+		events = append(events, CacheSessionEvent{At: entry.At, Scope: entry.Scope, Endpoint: entry.Endpoint, Failed: entry.Failed,
+			CacheRead: entry.Cost.CacheReadTokens, CacheWrite: entry.Cost.CacheWriteTokens, CacheWrite1h: write1h})
+	}
+	return events, r.fail
+}
