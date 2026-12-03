@@ -17,6 +17,7 @@ type HostCaller func(method string, payload any) (json.RawMessage, error)
 type App struct {
 	store                 *billing.Store
 	hostCaller            HostCaller
+	unsyncedLogged        sync.Map
 	requestOrigins        map[requestOriginKey]*list.Element
 	requestOriginOrder    list.List
 	requestOriginsMu      sync.Mutex
@@ -170,6 +171,12 @@ func (a *App) registration() Registration {
 					Default:     defaults.AllowUnpricedModels,
 					Type:        "boolean",
 					Description: "Admit requests for models without a price and record their usage at zero cost",
+				},
+				{
+					Name:        "allow_unsynced_keys",
+					Default:     defaults.AllowUnsyncedKeys,
+					Type:        "boolean",
+					Description: "Admit API keys that CLIProxyAPI accepts but key billing has not synced yet; off refuses them until the key list is synced",
 				},
 				{
 					Name:        "cny_per_usd",

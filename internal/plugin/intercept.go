@@ -126,6 +126,12 @@ func (a *App) interceptBeforeAuth(raw []byte) ([]byte, error) {
 
 	// Reject disallowed models before quota checks can open a subscription period.
 	if !helper {
+		// A key CPA accepts but billing never synced carries none of its routing, plan or concurrency
+		// rules (for example after the state database lost recent writes). Refuse it instead of failing open.
+		if scope != "" && !a.store.Config().AllowUnsyncedKeys && !a.store.KeySynced(scope) {
+			a.logUnsyncedKey(scope)
+			return OKEnvelope(unsyncedKeyResponse(req.SourceFormat))
+		}
 		a.rememberRequestOrigin(req, scope, endpoint)
 		routing := a.store.ResolveRouting(scope, req.Model, req.RequestedModel)
 		a.beginRouteLog(req.RequestID, scope, routing)
@@ -469,4 +475,25 @@ func priceRefusal(format, code, message string) RequestInterceptResponse {
 
 func isTokenCountEndpoint(endpoint string) bool {
 	return strings.HasSuffix(strings.TrimRight(endpoint, "/"), "/count_tokens")
+}
+
+func unsyncedKeyResponse(sourceFormat string) RequestInterceptResponse {
+	return RequestInterceptResponse{
+		Terminate:       true,
+		StatusCode:      http.StatusForbidden,
+		ResponseHeaders: http.Header{"Content-Type": {"application/json; charset=utf-8"}},
+		ResponseBody: refusalBody(sourceFormat, refusal{anthropicType: "permission_error", openaiType: "invalid_request_error", openaiCode: "api_key_not_synced"},
+			"This API key is not registered in key billing yet. Ask the administrator to open the key billing panel so the key list syncs."),
+	}
+}
+
+func (a *App) logUnsyncedKey(scope string) {
+	if _, seen := a.unsyncedLogged.LoadOrStore(scope, struct{}{}); seen {
+		return
+	}
+	preview := scope
+	if len(preview) > 8 {
+		preview = preview[:8]
+	}
+	a.store.AddPluginLog(billing.PluginLogError, "Refused an API key that key billing has not synced (scope %s...); open the panel to sync the key list", preview)
 }

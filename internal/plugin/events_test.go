@@ -92,6 +92,9 @@ func TestRequestEventCleanupDeletesAssociatedErrors(t *testing.T) {
 
 func TestRequestEventQueryUsesABoundedDefaultPage(t *testing.T) {
 	app := newConfiguredApp(t)
+	if _, errSync := app.store.SyncKeys([]string{testAPIKey}, false); errSync != nil {
+		t.Fatal(errSync)
+	}
 	for range defaultEventPageSize + 1 {
 		billOneRequest(t, app, testAPIKey, 1)
 	}

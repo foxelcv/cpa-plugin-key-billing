@@ -320,3 +320,13 @@ func dedupe(values []string) []string {
 	}
 	return deduped
 }
+
+// KeySynced reports whether the scope belongs to a key synced from CPA's key list and still present there.
+func (s *Store) KeySynced(scope string) bool {
+	synced := false
+	s.read(func(state *State) {
+		key := state.Keys[normalizeScope(scope)]
+		synced = key != nil && key.InConfig && key.DeletedAt.IsZero()
+	})
+	return synced
+}

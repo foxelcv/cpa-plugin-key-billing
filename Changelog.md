@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.8.0
+
+- Request interception now refuses (403 `api_key_not_synced`) an API key that CLIProxyAPI accepts but key billing has not synced, or that was removed from CPA's key list. Before, such a key carried none of its routing, plan or concurrency rules until the panel next synced, for example after the state database lost recent writes. Opening the panel syncs the key list as before. New config `allow_unsynced_keys` (default false) restores the old admit behaviour for keys served by other access providers. The first refusal per key is written to the plugin log.
+
 ## 1.5.7.0
 
 - New API-key resource `GET /v0/resource/plugins/cpa-key-billing/cache-status?session_id=<Claude Code session ID>` (Bearer client key). Returns the session's prompt cache `expires_at`, `ttl_seconds` (3600 when the session wrote 1h cache, else 300), `refreshed_at`/`refreshed_by` (client or keepalive), last client request and last keepalive ping with its cache read. Built from the plugin's own request events over the last 6 hours, so server-side keepalive pings (empty scope and endpoint) count; a ping that read no cache does not extend expiry. Only sessions that carry a request from the caller's own key are returned; anything else is 404.

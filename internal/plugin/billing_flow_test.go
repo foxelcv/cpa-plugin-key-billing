@@ -106,6 +106,9 @@ func TestUsageHandleBillsWithoutResponseOrCompletionHooks(t *testing.T) {
 
 func TestUsageHandleUsesClientKeyModelAliasAndCredential(t *testing.T) {
 	app := newAppWithPrice(t, true)
+	if _, errSync := app.store.SyncKeys([]string{testAPIKey}, false); errSync != nil {
+		t.Fatal(errSync)
+	}
 	if response := interceptWithID(t, app, "metadata-trace", true); response.Terminate {
 		t.Fatalf("request rejected: %+v", response)
 	}
@@ -186,6 +189,9 @@ func TestUsageHandleReportsZeroUsageFailureAndBillsReportedFailureUsage(t *testi
 
 func TestUsageHandleBillsTheSuccessfulRetryAttemptOnce(t *testing.T) {
 	app := newAppWithPrice(t, true)
+	if _, errSync := app.store.SyncKeys([]string{testAPIKey}, false); errSync != nil {
+		t.Fatal(errSync)
+	}
 	req := RequestInterceptRequest{
 		RequestID: "retry-request", TraceID: "retry-trace", Model: flowModel,
 		Headers:  http.Header{"Connection": {"keep-alive, Upgrade"}, "Upgrade": {"WebSocket"}},
