@@ -26,6 +26,10 @@ func (s *Store) ReportQuotaBlock(scope, endpoint string, decision Decision) {
 		message.WriteString(" → ")
 		message.WriteString(endpoint)
 	}
+	if decision.Expired {
+		message.WriteString(", plan expired at ")
+		message.WriteString(decision.ExpiresAt.UTC().Format(time.RFC3339))
+	}
 	for _, window := range decision.Windows {
 		for _, balance := range window.Dimensions {
 			if balance.Blocked {
@@ -54,6 +58,9 @@ type blockedKeys struct {
 func (d Decision) blockSignature() string {
 	var value strings.Builder
 	fmt.Fprintf(&value, "%q", d.PlanID)
+	if d.Expired {
+		fmt.Fprintf(&value, "|expired:%s", d.ExpiresAt.UTC().Format(time.RFC3339))
+	}
 	for _, window := range d.Windows {
 		if window.Blocked {
 			fmt.Fprintf(&value, "|%q:%s", window.ID, window.StartAt.UTC().Format(time.RFC3339Nano))

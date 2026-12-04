@@ -30,7 +30,19 @@ function renderPlans() {
           });
       return settingsCard(
         name,
-        [settingsEntryField(m("ui.plan_type"), el("span", { text: planTypeLabel(planType(plan)) })), ...windows, boundKeyField(boundKeys)],
+        [
+          settingsEntryField(m("ui.plan_type"), el("span", { text: planTypeLabel(planType(plan)) })),
+          plan.expires_at
+            ? settingsEntryField(
+                m("ui.plan_expiry"),
+                el("span", {
+                  text: planExpiryText(plan) + DISPLAY_SEPARATOR + m(plan.stop_on_expiry ? "ui.stop_on_expiry_on" : "ui.stop_on_expiry_off")
+                })
+              )
+            : null,
+          ...windows,
+          boundKeyField(boundKeys)
+        ].filter(Boolean),
         () => editPlan(plan),
         () =>
           openActionDialog(
@@ -319,6 +331,9 @@ function editPlan(plan) {
     $("plan-name").value = current?.name || "";
     $("plan-currency").value = current?.currency || "USD";
     $("plan-type").value = planType(current);
+    setDateTimeValue(planExpiryInput, current?.expires_at ? new Date(current.expires_at) : null);
+    planExpiryInput.defaultValue = planExpiryInput.value;
+    $("plan-stop-on-expiry").checked = current ? !!current.stop_on_expiry : true;
     $("plan-windows").replaceChildren();
     (current ? current.windows : [{}]).forEach(addPlanWindow);
     renderPlanKeyList(id || "", data);
@@ -370,6 +385,13 @@ function planFromForm() {
       ...(anchor ? { cycle_anchor_at: anchor } : {})
     };
   });
+  planExpiryInput.removeAttribute("aria-invalid");
+  const expiryText = planExpiryInput.value.trim();
+  const expiry = expiryText ? dateTimeValue(planExpiryInput) : null;
+  if (expiryText && !expiry) {
+    planExpiryInput.setAttribute("aria-invalid", "true");
+    firstInvalid ||= planExpiryInput;
+  }
   if (firstInvalid) {
     firstInvalid.scrollIntoView({ block: "center" });
     firstInvalid.focus();
@@ -379,11 +401,27 @@ function planFromForm() {
     name: $("plan-name").value.trim(),
     currency: $("plan-currency").value,
     shared_quota: $("plan-type").value === "shared",
+    expires_at: expiry ? new Date(Math.floor(expiry.getTime() / 1000) * 1000).toISOString().replace(".000Z", "Z") : "",
+    stop_on_expiry: $("plan-stop-on-expiry").checked,
     windows,
     scopes: selectedKeyScopes("plan-key-list")
   };
 }
 
+const planExpiryInput = el("input", {
+  id: "plan-expires-at",
+  type: "text",
+  placeholder: "yyyy/MM/dd HH:mm:ss",
+  autocomplete: "off",
+  spellcheck: false,
+  "data-tip": Intl.DateTimeFormat().resolvedOptions().timeZone
+});
+$("plan-expiry-slot").replaceWith(
+  dateTimeControl(planExpiryInput, () => {
+    const min = Date.now();
+    return { min, max: min + 3650 * 86400000, initial: new Date(min + 30 * 86400000) };
+  })
+);
 $("plan-dialog").addEventListener("close", closeDateTimePickers);
 $("plan-dialog").addEventListener("scroll", closeDateTimePickers);
 $("plan-currency").replaceChildren(...currencyOptions());
@@ -416,6 +454,8 @@ $("plan-save").onclick = () =>
     if (id && plan.name === existing.name) delete plan.name;
     if (id && plan.currency === existing.currency) delete plan.currency;
     if (id && plan.shared_quota === !!existing.shared_quota) delete plan.shared_quota;
+    if (id ? plan.expires_at === (existing.expires_at || "") : !plan.expires_at) delete plan.expires_at;
+    if (id && plan.stop_on_expiry === !!existing.stop_on_expiry) delete plan.stop_on_expiry;
     if (id && JSON.stringify(plan.windows) === JSON.stringify(existing.windows)) delete plan.windows;
     if (id && !Object.keys(plan).length) return;
     if (id) await mutateAdmin("PATCH", "/plans", { id, ...plan }); else await mutateAdmin("POST", "/plans", plan);

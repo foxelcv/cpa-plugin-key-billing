@@ -71,10 +71,31 @@ func migrateSchema(tx *sql.Tx, version int, storedHeaders StoredQuotaHeaders) er
 	if version <= 28 {
 		steps = append(steps, migrateCredentialTestModels)
 	}
-	steps = append(steps, migrateTokenDetails)
+	if version <= 29 {
+		steps = append(steps, migrateTokenDetails)
+	}
+	steps = append(steps, migratePlanExpiry)
 	for _, step := range steps {
 		if err := step(tx); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// Schema 31 adds a visitor-facing plan expiry and the switch that stops serving after it.
+func migratePlanExpiry(tx *sql.Tx) error {
+	// Older steps may rebuild plans from the current schema, so add only missing columns.
+	for _, column := range []string{"expires_at", "stop_on_expiry"} {
+		var present int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('plans') WHERE name = ?`, column).Scan(&present); err != nil {
+			return fmt.Errorf("Inspect plans table: %w", err)
+		}
+		if present > 0 {
+			continue
+		}
+		if _, err := tx.Exec(`ALTER TABLE plans ADD COLUMN ` + column + ` INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("Add plan expiry: %w", err)
 		}
 	}
 	return nil

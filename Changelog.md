@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.0.0
+
+- Plans gain an optional visitor-facing expiry (`expires_at`) and a `stop_on_expiry` switch. With the switch on, requests on that plan are refused from the expiry on (403, "API key subscription expired at … Contact the administrator to renew."), and the first refusal per key is written to the plugin log. Both fields can be set, changed or cleared at any time with `PATCH /plans` (an empty `expires_at` clears it), so an expired plan resumes as soon as it is extended or the switch is turned off. The visitor page and the plan list show the expiry in Beijing time with the days left; the visitor status reads Expired once it stops serving. The SQLite schema moves to v31 (two new plan columns, migrated automatically); roll back only together with the state database backup.
+- One-click onboarding takes a key expiry in days (Beijing today + N, at 00:00 or a chosen time). It reuses a plan with the same name and expiry, or clones the selected plan's limits into a new plan named like `10天-到期1214` whose longest window runs from today 00:00 to the expiry, with stop-on-expiry on by default. Expiry settings go into a preset only when "save expiry to preset" is ticked. The plan editor has an expiry field and the stop-on-expiry switch.
+- The Use key dialog adds "Copy short guide": title, base URL, API key, usage page and hint, plus the plan's expiry in Beijing time when set.
+
 ## 1.5.8.0
 
 - Request interception now refuses (403 `api_key_not_synced`) an API key that CLIProxyAPI accepts but key billing has not synced, or that was removed from CPA's key list. Before, such a key carried none of its routing, plan or concurrency rules until the panel next synced, for example after the state database lost recent writes. Opening the panel syncs the key list as before. New config `allow_unsynced_keys` (default false) restores the old admit behaviour for keys served by other access providers. The first refusal per key is written to the plugin log.

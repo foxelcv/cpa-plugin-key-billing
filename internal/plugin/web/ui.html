@@ -227,6 +227,11 @@
         </label>
         <label class="field"> <span data-i18n="ui.currency">Currency</span> <ui-select id="plan-currency"></ui-select> </label>
       </div>
+      <div class="plan-details plan-expiry">
+        <label class="field"> <span data-i18n="ui.plan_expiry_optional">Expiry (optional)</span> <span id="plan-expiry-slot"></span> </label>
+        <label class="onboard-check"> <input id="plan-stop-on-expiry" type="checkbox" /> <span data-i18n="ui.stop_on_expiry">Stop serving after expiry</span> </label>
+      </div>
+      <p class="small muted" data-i18n="ui.plan_expiry_note">Shown to visitors. With “Stop serving after expiry” on, requests are refused from then on; both can be changed or cleared at any time.</p>
       <p id="plan-type-note" class="small muted"></p>
       <div class="row spread plan-windows-heading">
         <span class="small muted" data-i18n="ui.quota_windows">Quota windows</span>
@@ -317,6 +322,7 @@
       <div id="use-key-content"></div>
       <div class="row dialog-actions">
         <button id="use-key-close" type="button" data-i18n="ui.close">Close</button>
+        <button id="use-key-copy-compact" type="button" data-i18n="ui.use_key_copy_compact">Copy short guide</button>
         <button id="use-key-copy-guide" type="button" class="primary" data-i18n="ui.use_key_copy_guide">Copy full guide</button>
       </div>
     </dialog>

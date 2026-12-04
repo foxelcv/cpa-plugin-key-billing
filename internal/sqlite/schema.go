@@ -126,7 +126,9 @@ CREATE TABLE plans (
 	windows_json    TEXT    NOT NULL,
 	shared_quota    INTEGER NOT NULL DEFAULT 0,
 	cycles_json     TEXT    NOT NULL DEFAULT '{}',
-	currency        TEXT    NOT NULL DEFAULT 'USD'
+	currency        TEXT    NOT NULL DEFAULT 'USD',
+	expires_at      INTEGER NOT NULL DEFAULT 0,
+	stop_on_expiry  INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE prices (

@@ -40,7 +40,11 @@ function claudeEnvironment(ctx) {
 }
 
 function claudeSettingsJSON(ctx) {
-  return JSON.stringify({ $schema: "https://json.schemastore.org/claude-code-settings.json", env: Object.fromEntries(claudeEnvironment(ctx)) }, null, 2);
+  return JSON.stringify(
+    { $schema: "https://json.schemastore.org/claude-code-settings.json", env: Object.fromEntries(claudeEnvironment(ctx)) },
+    null,
+    2
+  );
 }
 
 function claudeFiles(ctx, system) {
@@ -53,7 +57,11 @@ function claudeFiles(ctx, system) {
   const [shell, lines] = shells[system] || shells.unix;
   return [
     { path: shell, hint: m("ui.use_key_claude_env_hint"), content: lines.join("\n") },
-    { path: system === "unix" ? "~/.claude/settings.json" : "%USERPROFILE%\\.claude\\settings.json", hint: m("ui.use_key_claude_settings_hint"), content: claudeSettingsJSON(ctx) }
+    {
+      path: system === "unix" ? "~/.claude/settings.json" : "%USERPROFILE%\\.claude\\settings.json",
+      hint: m("ui.use_key_claude_settings_hint"),
+      content: claudeSettingsJSON(ctx)
+    }
   ];
 }
 
@@ -90,11 +98,13 @@ function openCodeFiles(ctx, system) {
       models: Object.fromEntries(gpt.map((id) => [id, { name: id, options: { store: false } }]))
     };
   }
-  return [{
-    path: system === "windows" ? "%USERPROFILE%\\.config\\opencode\\opencode.json" : "~/.config/opencode/opencode.json",
-    hint: m("ui.use_key_opencode_hint"),
-    content: JSON.stringify({ $schema: "https://opencode.ai/config.json", provider }, null, 2)
-  }];
+  return [
+    {
+      path: system === "windows" ? "%USERPROFILE%\\.config\\opencode\\opencode.json" : "~/.config/opencode/opencode.json",
+      hint: m("ui.use_key_opencode_hint"),
+      content: JSON.stringify({ $schema: "https://opencode.ai/config.json", provider }, null, 2)
+    }
+  ];
 }
 
 function useKeyFiles(ctx, client, system) {
@@ -120,9 +130,7 @@ function ccSwitchLink(ctx, app) {
     ].join("\n");
     const bytes = new TextEncoder().encode(JSON.stringify({ config }));
     entries.push(["config", btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""))]);
-  } else {
-    entries.push(["endpoint", ctx.baseURL], ["apiKey", ctx.key], ["configFormat", "json"]);
-  }
+  } else { entries.push(["endpoint", ctx.baseURL], ["apiKey", ctx.key], ["configFormat", "json"]); }
   return "ccswitch://v1/import?" + new URLSearchParams(entries).toString();
 }
 
@@ -151,6 +159,30 @@ function useKeyGuide(ctx) {
     String(m("ui.use_key_guide_footer"))
   ];
   return lines.join("\n");
+}
+
+// The short version: who, where, which key, where to check usage, and the plan's expiry in Beijing time.
+function useKeyCompactGuide(ctx) {
+  const line = (key, value) => {
+    const label = String(m(key));
+    return label + (label.endsWith("\uff1a") ? "" : " ") + value;
+  };
+  const lines = [
+    String(m("ui.use_key_guide_title", { v0: ctx.name })),
+    line("ui.use_key_guide_base_url", ctx.baseURL),
+    line("ui.use_key_guide_api_key", ctx.key),
+    line("ui.use_key_guide_usage", ctx.visitorURL),
+    String(m("ui.use_key_guide_usage_hint"))
+  ];
+  if (ctx.expiresAt) lines.push(line("ui.use_key_guide_expires", beijingDateTime(ctx.expiresAt)));
+  return lines.join("\n");
+}
+
+async function keyPlanExpiry(view) {
+  if (!view?.plan_id) return "";
+  let plan = (resources.admin.plans?.value || []).find((p) => p.id === view.plan_id);
+  if (!plan) plan = ((await plugin("GET", "/plans").catch(() => null))?.plans || []).find((p) => p.id === view.plan_id);
+  return plan?.expires_at || "";
 }
 
 function useKeyCodeBlock(file) {
@@ -192,25 +224,45 @@ function renderUseKeyDialog(ctx) {
   const rerender = () => renderUseKeyDialog(ctx);
   const ccsApp = client === "codex" ? "codex" : "claude";
   $("use-key-content").replaceChildren(
-    useKeyTabs(USE_KEY_CLIENTS.map((id) => [id, clientLabels[id]]), client, (id) => { useKeyState.client = id; rerender(); }),
-    useKeyTabs(USE_KEY_SYSTEMS[client], system, (id) => { useKeyState.system[client] = id; rerender(); }),
+    useKeyTabs(
+      USE_KEY_CLIENTS.map((id) => [id, clientLabels[id]]),
+      client,
+      (id) => {
+        useKeyState.client = id;
+        rerender();
+      }
+    ),
+    useKeyTabs(USE_KEY_SYSTEMS[client], system, (id) => {
+      useKeyState.system[client] = id;
+      rerender();
+    }),
     el("div", { class: "use-key-files" }, useKeyFiles(ctx, client, system).map(useKeyCodeBlock)),
     el(
       "div",
       { class: "use-key-links" },
-      el("div", { class: "use-key-link-row" },
+      el(
+        "div",
+        { class: "use-key-link-row" },
         el("span", { class: "muted small", text: m("ui.use_key_base_url") }),
         el("span", { class: "mono small", text: ctx.baseURL }),
         copyButton(m("ui.copy"), () => ctx.baseURL)
       ),
-      el("div", { class: "use-key-link-row" },
+      el(
+        "div",
+        { class: "use-key-link-row" },
         el("span", { class: "muted small", text: m("ui.use_key_visitor_page") }),
         el("a", { class: "mono small", href: ctx.visitorURL, target: "_blank", rel: "noopener noreferrer", text: ctx.visitorURL }),
         copyButton(m("ui.copy"), () => ctx.visitorURL)
       ),
       el("p", { class: "muted small", text: m("ui.use_key_visitor_hint") }),
-      el("div", { class: "use-key-link-row" },
-        el("a", { class: "button", href: ccSwitchLink(ctx, ccsApp), text: m("ui.use_key_import_ccswitch", { v0: ccsApp === "codex" ? "Codex" : "Claude" }) }),
+      el(
+        "div",
+        { class: "use-key-link-row" },
+        el("a", {
+          class: "button",
+          href: ccSwitchLink(ctx, ccsApp),
+          text: m("ui.use_key_import_ccswitch", { v0: ccsApp === "codex" ? "Codex" : "Claude" })
+        }),
         copyButton(m("ui.use_key_copy_ccswitch_link"), () => ccSwitchLink(ctx, ccsApp))
       ),
       el("p", { class: "muted small", text: m("ui.use_key_ccswitch_hint") })
@@ -221,7 +273,7 @@ function renderUseKeyDialog(ctx) {
 async function openUseKeyDialog(view) {
   const generation = ++useKeyState.generation;
   const key = await configuredAPIKey(view);
-  const [baseURL, models] = await Promise.all([publicBaseURL(), keyModels(key)]);
+  const [baseURL, models, expiresAt] = await Promise.all([publicBaseURL(), keyModels(key), keyPlanExpiry(view)]);
   if (generation !== useKeyState.generation) return;
   const name = String(apiKeyIdentity(view).primary || "");
   const ctx = {
@@ -231,16 +283,30 @@ async function openUseKeyDialog(view) {
     models,
     codexModel: pickCodexModel(models),
     visitorURL: visitorPageURL(baseURL),
+    expiresAt,
     providerName: "CPA" + (name ? " - " + name : "")
   };
   const dialog = $("use-key-dialog");
   setText($("use-key-title"), m("ui.use_api_key_value", { v0: name }));
-  $("use-key-copy-guide").onclick = () => guard(async () => {
-    await copyText(useKeyGuide(ctx));
-    notify(m("ui.use_key_guide_copied"));
-  });
+  $("use-key-copy-guide").onclick = () =>
+    guard(async () => {
+      await copyText(useKeyGuide(ctx));
+      notify(m("ui.use_key_guide_copied"));
+    });
+  $("use-key-copy-compact").onclick = () =>
+    guard(async () => {
+      await copyText(useKeyCompactGuide(ctx));
+      notify(m("ui.use_key_guide_copied"));
+    });
   $("use-key-close").onclick = () => dialog.close();
-  dialog.addEventListener("close", () => { $("use-key-content").replaceChildren(); useKeyState.generation++; }, { once: true });
+  dialog.addEventListener(
+    "close",
+    () => {
+      $("use-key-content").replaceChildren();
+      useKeyState.generation++;
+    },
+    { once: true }
+  );
   renderUseKeyDialog(ctx);
   closeHoverTooltip();
   dialog.showModal();

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"time"
 
 	"cpa-key-billing/internal/billing"
 )
@@ -27,9 +28,10 @@ func replacePlans(tx *sql.Tx, state *billing.State) error {
 			return err
 		}
 		_, errPlan := tx.Exec(`
-			INSERT INTO plans (position, id, name, currency, windows_json, shared_quota, cycles_json)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			position, plan.ID, plan.Name, string(plan.Currency), string(raw), plan.SharedQuota, string(cycles))
+			INSERT INTO plans (position, id, name, currency, windows_json, shared_quota, cycles_json, expires_at, stop_on_expiry)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			position, plan.ID, plan.Name, string(plan.Currency), string(raw), plan.SharedQuota, string(cycles),
+			unixOrZero(plan.ExpiresAt), plan.StopOnExpiry)
 		if errPlan != nil {
 			return fmt.Errorf("Save subscription plan %s: %w", plan.ID, errPlan)
 		}
@@ -39,7 +41,7 @@ func replacePlans(tx *sql.Tx, state *billing.State) error {
 
 func (d *DB) loadPlans(state *billing.State) error {
 	rows, errQuery := d.db.Query(`
-		SELECT id, name, currency, windows_json, shared_quota, cycles_json FROM plans ORDER BY position`)
+		SELECT id, name, currency, windows_json, shared_quota, cycles_json, expires_at, stop_on_expiry FROM plans ORDER BY position`)
 	if errQuery != nil {
 		return fmt.Errorf("Read subscription plans: %w", errQuery)
 	}
@@ -47,8 +49,12 @@ func (d *DB) loadPlans(state *billing.State) error {
 	for rows.Next() {
 		var plan billing.Plan
 		var raw, cycles string
-		if errScan := rows.Scan(&plan.ID, &plan.Name, &plan.Currency, &raw, &plan.SharedQuota, &cycles); errScan != nil {
+		var expiresAt int64
+		if errScan := rows.Scan(&plan.ID, &plan.Name, &plan.Currency, &raw, &plan.SharedQuota, &cycles, &expiresAt, &plan.StopOnExpiry); errScan != nil {
 			return fmt.Errorf("Read subscription plans: %w", errScan)
+		}
+		if expiresAt > 0 {
+			plan.ExpiresAt = time.Unix(expiresAt, 0).UTC()
 		}
 		if err := json.Unmarshal([]byte(raw), &plan.Windows); err != nil {
 			return fmt.Errorf("Read subscription plan %s: %w", plan.ID, err)
@@ -99,4 +105,11 @@ func savePlanCycles(tx *sql.Tx, plan *billing.Plan) error {
 		return fmt.Errorf("Save shared quota cycles: %w", err)
 	}
 	return nil
+}
+
+func unixOrZero(at time.Time) int64 {
+	if at.IsZero() {
+		return 0
+	}
+	return at.Unix()
 }

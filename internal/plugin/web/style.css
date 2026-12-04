@@ -831,6 +831,8 @@ button.icon-action:hover:not(:disabled) { background: var(--hover-fill); color: 
 .account-subscription-stats { margin-bottom: 16px; }
 .account-plan { display: grid; align-content: start; gap: 10px; margin: 0; }
 .account-plan-value { font-size: 24px; }
+.account-plan-expiry { margin-bottom: 6px; color: var(--text-secondary); }
+.account-plan-expiry.bad { color: var(--error-color); }
 .quota-windows { display: grid; gap: 6px; min-width: 0; }
 .quota-window { display: flex; flex-direction: column; min-width: 0; gap: 5px; }
 .quota-title { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; flex-wrap: wrap; }
@@ -862,6 +864,7 @@ button.icon-action:hover:not(:disabled) { background: var(--hover-fill); color: 
 }
 .plan-details { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) max-content; gap: 12px; }
 .plan-details input, .plan-details ui-select, .plan-window input { width: 100%; min-width: 0; }
+.plan-details.plan-expiry { margin-top: 12px; }
 .plan-window.unified { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.4fr); }
 .plan-window-limits { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .period-input { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }

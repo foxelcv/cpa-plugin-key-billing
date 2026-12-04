@@ -75,6 +75,10 @@ type QuotaView struct {
 	Blocked     bool              `json:"blocked"`
 	RetryAt     time.Time         `json:"retry_at,omitzero"`
 	Windows     []QuotaWindowView `json:"windows"`
+	// Plan expiry, shown to visitors; Expired means the plan has stopped serving.
+	ExpiresAt    time.Time `json:"expires_at,omitzero"`
+	StopOnExpiry bool      `json:"stop_on_expiry,omitempty"`
+	Expired      bool      `json:"expired,omitempty"`
 }
 
 func (w QuotaWindow) view(cycle QuotaCycle, currency Currency, rate ExchangeRate) QuotaWindowView {
@@ -96,7 +100,11 @@ func quotaView(cycles QuotaCycles, plan *Plan, rate ExchangeRate, now time.Time)
 	if plan == nil {
 		return QuotaView{Unlimited: true, Windows: []QuotaWindowView{}}
 	}
-	view := QuotaView{Windows: make([]QuotaWindowView, 0, len(plan.Windows)), SharedQuota: plan.SharedQuota}
+	view := QuotaView{Windows: make([]QuotaWindowView, 0, len(plan.Windows)), SharedQuota: plan.SharedQuota,
+		ExpiresAt: plan.ExpiresAt, StopOnExpiry: plan.StopOnExpiry}
+	if plan.Expired(now) {
+		view.Expired, view.Blocked = true, true
+	}
 	if plan.SharedQuota {
 		cycles = plan.Cycles
 	}

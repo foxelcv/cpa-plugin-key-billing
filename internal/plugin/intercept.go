@@ -178,6 +178,9 @@ func (a *App) interceptBeforeAuth(raw []byte) ([]byte, error) {
 			a.store.ReleaseSlot(req.RequestID)
 		}
 		a.store.ReportQuotaBlock(scope, endpoint, decision)
+		if decision.Expired {
+			return OKEnvelope(planExpiredResponse(req.SourceFormat, decision))
+		}
 		return OKEnvelope(quotaExhaustedResponse(req.SourceFormat, decision, now))
 	}
 
@@ -308,6 +311,27 @@ func quotaExhaustedResponse(sourceFormat string, decision billing.Decision, now 
 		StatusCode:      http.StatusTooManyRequests,
 		ResponseHeaders: headers,
 		ResponseBody:    refusalBody(sourceFormat, quotaExhaustedError, quotaExhaustedMessage(decision)),
+	}
+}
+
+// An expired plan carries no Retry-After: only an operator can extend it.
+func planExpiredResponse(sourceFormat string, decision billing.Decision) RequestInterceptResponse {
+	message := "API key subscription expired at " + decision.ExpiresAt.UTC().Format(time.RFC3339)
+	plan := strings.TrimSpace(decision.PlanName)
+	if plan == "" {
+		plan = strings.TrimSpace(decision.PlanID)
+	}
+	if plan != "" {
+		message += " on plan " + strconv.Quote(plan)
+	}
+	message += ". Contact the administrator to renew."
+	return RequestInterceptResponse{
+		Terminate:  true,
+		StatusCode: http.StatusForbidden,
+		ResponseHeaders: http.Header{
+			"Content-Type": []string{"application/json; charset=utf-8"},
+		},
+		ResponseBody: refusalBody(sourceFormat, quotaExhaustedError, message),
 	}
 }
 

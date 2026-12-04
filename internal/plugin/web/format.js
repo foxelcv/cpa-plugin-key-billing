@@ -103,6 +103,36 @@ function when(value) {
 }
 let dateFormatter = new Intl.DateTimeFormat(locale());
 let timeFormatter = new Intl.DateTimeFormat(locale(), { hour: "numeric", minute: "numeric", second: "numeric", hour12: false });
+// Plan expiry is always shown in Beijing time, whatever the browser's zone.
+function beijingDateTime(value) {
+  const date = new Date(value || NaN);
+  if (isNaN(date.getTime())) return "";
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Shanghai",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23"
+    })
+      .formatToParts(date)
+      .map((part) => [part.type, part.value])
+  );
+  return String(
+    m("ui.beijing_datetime_value", { v0: p.year, v1: Number(p.month), v2: Number(p.day), v3: p.hour, v4: p.minute })
+  );
+}
+
+function planExpiryText(view, now = Date.now()) {
+  if (!view?.expires_at) return "";
+  const at = beijingDateTime(view.expires_at);
+  const seconds = (Date.parse(view.expires_at) - now) / 1000;
+  if (seconds <= 0) return String(m("ui.plan_expired_at_value", { v0: at }));
+  return String(m("ui.plan_expires_at_value", { v0: at, v1: compactTimeUntil(seconds, "left") }));
+}
+
 function dateTimeParts(value) {
   if (!value) return null;
   const date = new Date(value);

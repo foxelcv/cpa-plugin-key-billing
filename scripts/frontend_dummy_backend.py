@@ -282,7 +282,8 @@ PLANS = [
         {"id": "short", "name": "短时额度", "amount": 15, "request_limit": 100, "token_limit": 1000000, "period_seconds": 18000},
         {"id": "budget", "name": "团队预算", "amount": 300, "period_seconds": 2592000},
     ]},
-    {"id": "production", "name": "生产服务", "currency": "USD", "windows": [
+    {"id": "production", "name": "生产服务", "currency": "USD",
+     "expires_at": iso((NOW + timedelta(days=10)).replace(hour=16)), "stop_on_expiry": True, "windows": [
         {"id": "short", "name": "峰值保护", "amount": 0, "request_limit": 200, "token_limit": 0,
          "period_seconds": 7200, "cycle_anchor_at": iso(NOW + timedelta(hours=2))},
         {"id": "medium", "name": "服务额度", "amount": 0, "request_limit": 0, "token_limit": 2000000,
@@ -352,6 +353,13 @@ def refresh_key_quota(key):
     view, store[owner] = quota_view(plan, store.get(owner, {}), bool(key.get("deleted_at") and not shared))
     key.pop("retry_at", None)
     key.update(plan_name=plan["name"] if plan else "", **view)
+
+
+def plan_expiry(plan_id):
+    plan = next((plan for plan in PLANS if plan["id"] == plan_id), None)
+    if not plan or not plan.get("expires_at"):
+        return {}
+    return {"expires_at": plan["expires_at"], "stop_on_expiry": bool(plan.get("stop_on_expiry"))}
 
 
 def plan_views():
@@ -2176,7 +2184,7 @@ class Handler(BaseHTTPRequestHandler):
             elif parsed.path.endswith("/subscription"):
                 key = LIVE_KEYS[index]
                 refresh_key_quota(key)
-                self.send_json(200, {"subscription": {"shared_quota": key["shared_quota"], "name": key["plan_name"], "unlimited": key["unlimited"], "blocked": key["blocked"], "windows": key["windows"], "retry_at": key.get("retry_at")}, "concurrency": {"limit": key["concurrency_limit"], "current": key["current_concurrency"]}})
+                self.send_json(200, {"subscription": {"shared_quota": key["shared_quota"], "name": key["plan_name"], "unlimited": key["unlimited"], "blocked": key["blocked"], "windows": key["windows"], "retry_at": key.get("retry_at"), **plan_expiry(key.get("plan_id"))}, "concurrency": {"limit": key["concurrency_limit"], "current": key["current_concurrency"]}})
             elif parsed.path.endswith("/routing"):
                 self.send_json(200, account_routing_view(index))
             elif parsed.path.endswith("/currency"):

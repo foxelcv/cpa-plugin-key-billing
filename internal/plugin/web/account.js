@@ -25,11 +25,19 @@ function renderAccountSubscription() {
   $("account-plan-status").className = "tag " + (subscription.blocked ? "bad" : "plain");
   setText(
     $("account-plan-status"),
-    !data.value ? "" : subscription.unlimited ? m("ui.unlimited") : subscription.blocked ? m("ui.quota_exhausted") : m("ui.active")
+    !data.value
+      ? ""
+      : subscription.expired
+        ? m("ui.plan_expired")
+        : subscription.unlimited ? m("ui.unlimited") : subscription.blocked ? m("ui.quota_exhausted") : m("ui.active")
   );
   const target = $("account-windows");
   if (renderDataPending(target, [data], m("ui.loading_subscription_status"))) return;
-  target.replaceChildren(renderQuotaWindows(subscription, true));
+  const expiry = planExpiryText(subscription);
+  target.replaceChildren(
+    expiry ? el("div", { class: "account-plan-expiry small" + (subscription.expired ? " bad" : ""), text: expiry }) : "",
+    renderQuotaWindows(subscription, true)
+  );
 }
 
 // /v1/models already applies the key's routing rules.

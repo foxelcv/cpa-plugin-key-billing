@@ -18,7 +18,16 @@ type Plan struct {
 	Currency    Currency      `json:"currency"`
 	Windows     []QuotaWindow `json:"windows"`
 	SharedQuota bool          `json:"shared_quota"`
-	Cycles      QuotaCycles   `json:"-"`
+	// ExpiresAt is a visitor-facing expiry; with StopOnExpiry the plan refuses requests from then on.
+	// Both stay editable, so an expired plan can be extended or switched back to keep serving.
+	ExpiresAt    time.Time   `json:"expires_at,omitzero"`
+	StopOnExpiry bool        `json:"stop_on_expiry"`
+	Cycles       QuotaCycles `json:"-"`
+}
+
+// Expired reports whether the plan stops serving at now.
+func (p *Plan) Expired(now time.Time) bool {
+	return p != nil && p.StopOnExpiry && !p.ExpiresAt.IsZero() && !now.Before(p.ExpiresAt)
 }
 
 // Zero disables a quota dimension. An absent anchor starts cycles on admission.
@@ -46,6 +55,9 @@ func (p Plan) Validate() error {
 	}
 	if len(p.Windows) == 0 {
 		return invalidf("A subscription plan requires at least one quota window")
+	}
+	if !p.ExpiresAt.IsZero() && (p.ExpiresAt.Year() < 1970 || p.ExpiresAt.Year() > 9999 || p.ExpiresAt.Nanosecond() != 0) {
+		return invalidf("Plan expiry must be between years 1970 and 9999 with second precision")
 	}
 	if p.SharedQuota && p.Windows[0].CycleAnchorAt.IsZero() {
 		return invalidf("Shared quotas require a shared reset schedule")
@@ -150,6 +162,9 @@ func (s *Store) CreatePlanWithBindings(plan Plan, scopes []string) (Plan, error)
 	plan.ID = strings.TrimSpace(plan.ID)
 	plan.Name = strings.TrimSpace(plan.Name)
 	plan.Cycles = nil
+	if !plan.ExpiresAt.IsZero() {
+		plan.ExpiresAt = plan.ExpiresAt.UTC()
+	}
 	if plan.Currency == "" {
 		plan.Currency = USD
 	}
@@ -198,6 +213,9 @@ type PlanPatch struct {
 	Currency    *Currency      `json:"currency,omitempty"`
 	Windows     *[]QuotaWindow `json:"windows,omitempty"`
 	SharedQuota *bool          `json:"shared_quota,omitempty"`
+	// An empty ExpiresAt clears the expiry; an RFC 3339 time sets it.
+	ExpiresAt    *string `json:"expires_at,omitempty"`
+	StopOnExpiry *bool   `json:"stop_on_expiry,omitempty"`
 }
 
 // A nil scopes keeps the bindings; keys owned by another plan reject the whole edit.
@@ -221,6 +239,21 @@ func (s *Store) UpdatePlanWithBindings(patch PlanPatch, scopes *[]string) (Plan,
 		}
 		if patch.SharedQuota != nil {
 			updated.SharedQuota = *patch.SharedQuota
+		}
+		if patch.ExpiresAt != nil {
+			value := strings.TrimSpace(*patch.ExpiresAt)
+			if value == "" {
+				updated.ExpiresAt = time.Time{}
+			} else {
+				at, errParse := time.Parse(time.RFC3339, value)
+				if errParse != nil {
+					return Plan{}, Changes{}, invalidf("Plan expiry must be an RFC 3339 time")
+				}
+				updated.ExpiresAt = at.UTC()
+			}
+		}
+		if patch.StopOnExpiry != nil {
+			updated.StopOnExpiry = *patch.StopOnExpiry
 		}
 		if patch.Windows != nil {
 			windows, err := prepareWindows(*patch.Windows, updated.Windows, s.Now())
