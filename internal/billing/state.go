@@ -56,10 +56,12 @@ type KeyState struct {
 	Label   string `json:"label,omitempty"`
 	// InConfig: CPA holds the key. DeletedAt: CPA held it and no longer does. Neither: a principal seen only in
 	// traffic, possibly another access provider's, which a key-list sync must never delete. Records are permanent.
-	InConfig         bool          `json:"in_config,omitempty"`
-	DeletedAt        time.Time     `json:"deleted_at,omitzero"`
-	CreatedAt        time.Time     `json:"created_at,omitzero"`
-	VisitorHistory   string        `json:"visitor_history,omitempty"`
+	InConfig       bool      `json:"in_config,omitempty"`
+	DeletedAt      time.Time `json:"deleted_at,omitzero"`
+	CreatedAt      time.Time `json:"created_at,omitzero"`
+	VisitorHistory string    `json:"visitor_history,omitempty"`
+	// Disabled keys are refused before routing and cannot sign in to the visitor page.
+	Disabled         bool          `json:"disabled,omitempty"`
 	PlanID           string        `json:"plan_id,omitempty"`
 	ConcurrencyLimit int           `json:"concurrency_limit,omitempty"`
 	RouteBindings    RouteBindings `json:"route_bindings"`

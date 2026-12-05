@@ -74,7 +74,7 @@ func migrateSchema(tx *sql.Tx, version int, storedHeaders StoredQuotaHeaders) er
 	if version <= 29 {
 		steps = append(steps, migrateTokenDetails)
 	}
-	steps = append(steps, migratePlanExpiry, migrateVisitorHistory)
+	steps = append(steps, migratePlanExpiry, migrateVisitorHistory, migrateKeyDisabled)
 	for _, step := range steps {
 		if err := step(tx); err != nil {
 			return err
@@ -130,6 +130,20 @@ func migrateVisitorHistory(tx *sql.Tx) error {
 		SET visitor_history = 'since_created'
 		WHERE trim(visitor_history) = ''`); err != nil {
 		return fmt.Errorf("Backfill api_keys.visitor_history: %w", err)
+	}
+	return nil
+}
+
+func migrateKeyDisabled(tx *sql.Tx) error {
+	var present int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('api_keys') WHERE name = 'disabled'`).Scan(&present); err != nil {
+		return fmt.Errorf("Inspect api_keys table: %w", err)
+	}
+	if present > 0 {
+		return nil
+	}
+	if _, err := tx.Exec(`ALTER TABLE api_keys ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return fmt.Errorf("Add api_keys.disabled: %w", err)
 	}
 	return nil
 }

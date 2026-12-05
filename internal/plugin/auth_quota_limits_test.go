@@ -388,3 +388,47 @@ func TestQuotaHistoryListsPeriodsThatBeganBeforeTheRangeWhole(t *testing.T) {
 		}
 	}
 }
+
+func TestQuotaEstimateProjectsAccountUsageWithOwnShare(t *testing.T) {
+	app, _ := newAppWithPriceAndState(t, true)
+	now := app.store.Now().Truncate(time.Second)
+	for _, event := range []struct {
+		apiKey string
+		tokens int64
+	}{{"sk-dummy-one", 300}, {"sk-dummy-two", 900}} {
+		publishUsageRecord(t, app, UsageRecord{Provider: "antigravity", AuthType: "oauth", AuthIndex: "ag-1",
+			APIKey: event.apiKey, Model: "gemini-3-flash", Alias: "gpt-5.5", RequestedAt: now.Add(-time.Hour),
+			Detail: UsageDetail{InputTokens: event.tokens, TotalTokens: event.tokens}})
+	}
+	groups := []any{map[string]any{"displayName": "Gemini Models", "buckets": []any{
+		map[string]any{"window": "weekly", "remainingFraction": 0.6, "resetTime": now.Add(24 * time.Hour).Format(time.RFC3339)},
+		map[string]any{"window": "5h", "remainingFraction": 1.0, "resetTime": now.Add(time.Hour).Format(time.RFC3339)},
+	}}}
+	own := billing.CallerScope("sk-dummy-one")
+	quota := authFileQuota{Quota: antigravityQuotaRows(map[string]any{"groups": groups})}
+	quotas := map[quotaCredential]*authFileQuota{{"ag-1", "antigravity"}: &quota}
+	if err := app.attachQuotaUsage(own, quotas); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.attachQuotaEstimates(own, own, quotas); err != nil {
+		t.Fatal(err)
+	}
+	weekly := quota.Quota[1]
+	if weekly.Usage == nil || weekly.Usage.Tokens != 300 {
+		t.Fatalf("visitor usage should stay key-scoped: %+v", weekly.Usage)
+	}
+	estimate := weekly.Estimate
+	if estimate == nil || estimate.Used.Tokens != 1200 || estimate.Full.Tokens != 3000 ||
+		estimate.OwnShare == nil || math.Abs(*estimate.OwnShare-0.25) > 1e-9 || math.Abs(estimate.UsedPercent-40) > 1e-9 {
+		t.Fatalf("estimate = %+v", estimate)
+	}
+	if quota.Quota[0].Estimate != nil {
+		t.Fatalf("an unused window cannot be projected: %+v", quota.Quota[0].Estimate)
+	}
+	if err := app.attachQuotaEstimates("", "", quotas); err != nil {
+		t.Fatal(err)
+	}
+	if quota.Quota[1].Estimate == nil || quota.Quota[1].Estimate.OwnShare != nil {
+		t.Fatalf("admin estimate must not carry a key share: %+v", quota.Quota[1].Estimate)
+	}
+}

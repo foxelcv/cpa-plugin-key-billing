@@ -18,6 +18,7 @@ type KeyView struct {
 	PlanID             string            `json:"plan_id,omitempty"`
 	PlanName           string            `json:"plan_name,omitempty"`
 	VisitorHistory     string            `json:"visitor_history"`
+	Disabled           bool              `json:"disabled"`
 	ConcurrencyLimit   int               `json:"concurrency_limit"`
 	CurrentConcurrency int               `json:"current_concurrency"`
 	RouteBindings      RouteBindings     `json:"route_bindings"`
@@ -71,6 +72,7 @@ func (s *Store) keyView(state *State, scope string, key *KeyState, plan *Plan, n
 		PlanID:             key.PlanID,
 		PlanName:           planName,
 		VisitorHistory:     NormalizeVisitorHistory(key.VisitorHistory),
+		Disabled:           key.Disabled,
 		QuotaView:          quotaView(key.Cycles, plan, s.cfg.CNYPerUSD, now),
 		ConcurrencyLimit:   key.ConcurrencyLimit,
 		CurrentConcurrency: s.activeByScope[scope],
@@ -181,6 +183,32 @@ func (s *Store) SetLabel(scope, label string) error {
 		return struct{}{}, Changes{Keys: []string{scope}}, nil
 	})
 	return err
+}
+
+func (s *Store) SetKeyDisabled(scope string, disabled bool) error {
+	scope = normalizeScope(scope)
+	if scope == "" {
+		return invalidf("API key identifier is required")
+	}
+	_, err := editConfiguration(s, func(state *State) (struct{}, Changes, error) {
+		key := state.Keys[scope]
+		if key == nil {
+			return struct{}{}, Changes{}, notFoundf("API key %q does not exist", scope)
+		}
+		key.Disabled = disabled
+		return struct{}{}, Changes{Keys: []string{scope}}, nil
+	})
+	return err
+}
+
+// KeyDisabled reports whether an administrator switched the key off.
+func (s *Store) KeyDisabled(scope string) bool {
+	disabled := false
+	s.read(func(state *State) {
+		key := state.Keys[normalizeScope(scope)]
+		disabled = key != nil && key.Disabled
+	})
+	return disabled
 }
 
 func (s *Store) SetVisitorHistory(scope, mode string) error {

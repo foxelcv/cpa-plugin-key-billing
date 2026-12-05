@@ -128,6 +128,9 @@ func (a *App) interceptBeforeAuth(raw []byte) ([]byte, error) {
 	if !helper {
 		// A key CPA accepts but billing never synced carries none of its routing, plan or concurrency
 		// rules (for example after the state database lost recent writes). Refuse it instead of failing open.
+		if scope != "" && a.store.KeyDisabled(scope) {
+			return OKEnvelope(keyDisabledResponse(req.SourceFormat))
+		}
 		if scope != "" && !a.store.Config().AllowUnsyncedKeys && !a.store.KeySynced(scope) {
 			a.logUnsyncedKey(scope)
 			return OKEnvelope(unsyncedKeyResponse(req.SourceFormat))
@@ -499,6 +502,16 @@ func priceRefusal(format, code, message string) RequestInterceptResponse {
 
 func isTokenCountEndpoint(endpoint string) bool {
 	return strings.HasSuffix(strings.TrimRight(endpoint, "/"), "/count_tokens")
+}
+
+func keyDisabledResponse(sourceFormat string) RequestInterceptResponse {
+	return RequestInterceptResponse{
+		Terminate:       true,
+		StatusCode:      http.StatusForbidden,
+		ResponseHeaders: http.Header{"Content-Type": {"application/json; charset=utf-8"}},
+		ResponseBody: refusalBody(sourceFormat, refusal{anthropicType: "permission_error", openaiType: "invalid_request_error", openaiCode: "api_key_disabled"},
+			"This API key has been disabled by the administrator."),
+	}
 }
 
 func unsyncedKeyResponse(sourceFormat string) RequestInterceptResponse {

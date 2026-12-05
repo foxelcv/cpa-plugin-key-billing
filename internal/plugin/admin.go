@@ -270,6 +270,30 @@ func (a *App) setKeyConcurrency(req ManagementRequest) ManagementResponse {
 	return JSONResponse(http.StatusOK, struct{}{})
 }
 
+func (a *App) setKeyDisabled(req ManagementRequest) ManagementResponse {
+	var body struct {
+		Scopes   []string `json:"scopes"`
+		Disabled bool     `json:"disabled"`
+	}
+	if errDecode := decodeStrict(req.Body, &body); errDecode != nil {
+		return errorResponse(errDecode)
+	}
+	if len(body.Scopes) == 0 {
+		body.Scopes = []string{""}
+	}
+	for _, scope := range body.Scopes {
+		if errSet := a.store.SetKeyDisabled(scope, body.Disabled); errSet != nil {
+			return errorResponse(errSet)
+		}
+	}
+	state := "enabled"
+	if body.Disabled {
+		state = "disabled"
+	}
+	a.store.AddPluginLog(billing.PluginLogInfo, "Administrator %s %d API key(s)", state, len(body.Scopes))
+	return JSONResponse(http.StatusOK, struct{}{})
+}
+
 func (a *App) setKeyVisitorHistory(req ManagementRequest) ManagementResponse {
 	var body struct {
 		Scope          string `json:"scope"`

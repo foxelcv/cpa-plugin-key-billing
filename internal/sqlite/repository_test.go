@@ -218,7 +218,7 @@ func TestQuotaConfigurationExtendsExistingJSON(t *testing.T) {
 		VALUES (0, 'p', '团队', '[{"id":"w","name":"额度","period_seconds":3600,"amount":10}]')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.db.Exec(insertKey, "dummy-scope", "sk-dum…0001", "", true, 0, 0, "", "p", 0,
+	if _, err := database.db.Exec(insertKey, "dummy-scope", "sk-dum…0001", "", true, 0, 0, "", false, "p", 0,
 		`{"w":{"plan_id":"p","start_at":"2026-09-08T12:00:00Z","end_at":"2026-09-08T13:00:00Z","spent_usd":3.5}}`, `{}`); err != nil {
 		t.Fatal(err)
 	}

@@ -91,6 +91,9 @@ func (a *App) routeResource(req ManagementRequest, suffix string) ManagementResp
 	if !ok {
 		return apiKeyUnauthorized()
 	}
+	if access.Tracked && access.Key.Disabled {
+		return apiKeyJSONError(http.StatusForbidden, "api_key_disabled", "This API key has been disabled by the administrator")
+	}
 	return handler(a, req, access)
 }
 

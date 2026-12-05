@@ -90,7 +90,7 @@ func (a *App) authQuota(req ManagementRequest, access viewAccess) ManagementResp
 		return viewErrorResponse(access, errSave)
 	}
 	credential := quotaCredential{selected.AuthIndex, authCategory(selected.Type)}
-	quotas, errCurrent := a.currentQuotas(a.visitorUsage(access).Scope, []quotaCredential{credential})
+	quotas, errCurrent := a.currentQuotas(a.visitorUsage(access).Scope, access.usageScope(), []quotaCredential{credential})
 	if errCurrent != nil {
 		return viewErrorResponse(access, errCurrent)
 	}
@@ -233,7 +233,7 @@ func (a *App) listAuthFiles(access viewAccess, from, to time.Time) ([]authFileVi
 	if errUsage != nil {
 		return nil, errUsage
 	}
-	quotas, errQuotas := a.currentQuotas(scope, credentials)
+	quotas, errQuotas := a.currentQuotas(scope, access.usageScope(), credentials)
 	if errQuotas != nil {
 		return nil, errQuotas
 	}

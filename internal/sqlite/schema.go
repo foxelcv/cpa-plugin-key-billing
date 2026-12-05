@@ -92,6 +92,7 @@ CREATE TABLE api_keys (
 	deleted_at            INTEGER NOT NULL DEFAULT 0,
 	created_at            INTEGER NOT NULL DEFAULT 0,
 	visitor_history       TEXT    NOT NULL DEFAULT 'since_created',
+	disabled              INTEGER NOT NULL DEFAULT 0,
 	plan_id               TEXT    NOT NULL DEFAULT '',
 	concurrency_limit     INTEGER NOT NULL DEFAULT 0,
 	cycles_json           TEXT    NOT NULL DEFAULT '{}',
