@@ -98,7 +98,10 @@ function renderAuthDrawerHistory() {
   const notes = [renderAuthDrawerUsage(history.usage)];
   if (authDrawer.account) {
     const mode = resources.account.profile.value?.visitor_history || "since_created";
-    const noteKey = mode === "full" ? "ui.auth_file_usage_full_note" : mode === "key_scoped" ? "ui.auth_file_usage_scope" : "ui.auth_file_usage_since_created_note";
+    const noteKey =
+      mode === "full"
+        ? "ui.auth_file_usage_full_note"
+        : mode === "key_scoped" ? "ui.auth_file_usage_scope" : "ui.auth_file_usage_since_created_note";
     notes.push(el("p", { class: "muted small table-footnote", text: m(noteKey) }));
   }
   $("auth-drawer-usage").replaceChildren(...notes);
@@ -196,7 +199,8 @@ function renderQuotaPeriod(period, category, account) {
         renderQuotaMetrics(period.usage),
         period.usage.tokens > 0 ? modelUsageTooltip(account, period.usage_query) : null
       ),
-      showAuthEstimates(account) && usage(m("ui.quota_projected"), renderQuotaMetrics(period.usage, quotaEstimateScale(period.used_percent, period.usage))),
+      showAuthEstimates(account) &&
+        usage(m("ui.quota_projected"), renderQuotaMetrics(period.usage, quotaEstimateScale(period.used_percent, period.usage))),
       period.plans?.length > 0 &&
         el("span", { class: "quota-period-plans" }, period.plans.flatMap((plan, index) => [index > 0 && "→", authPlanTag(category, plan)]))
     )

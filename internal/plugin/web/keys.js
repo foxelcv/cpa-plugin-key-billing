@@ -128,10 +128,13 @@ function renderKeySelectionActions(keys) {
             )
           : setSelectedConcurrency(keys, value)
     ),
-    keySelection.action(m("ui.disable_api_key"), keys.filter((key) => !key.disabled), (selected) =>
-      openActionDialog(m("ui.disable_api_key_batch", { count: selected.length }), m("ui.disable_api_key_note"), undefined, () =>
-        setSelectedDisabled(selected, true)
-      )
+    keySelection.action(
+      m("ui.disable_api_key"),
+      keys.filter((key) => !key.disabled),
+      (selected) =>
+        openActionDialog(m("ui.disable_api_key_batch", { count: selected.length }), m("ui.disable_api_key_note"), undefined, () =>
+          setSelectedDisabled(selected, true)
+        )
     ),
     keySelection.action(m("ui.enable_api_key"), keys.filter((key) => key.disabled), (selected) => setSelectedDisabled(selected, false)),
     keySelection.action(m("ui.routing_rules"), keys, (selected) =>
@@ -280,11 +283,7 @@ function renderKeys() {
             })
         },
         VISITOR_HISTORY_OPTIONS.map((option) =>
-          el("option", {
-            value: option.value,
-            selected: option.value === currentVisitorHistory,
-            text: m(option.label)
-          })
+          el("option", { value: option.value, selected: option.value === currentVisitorHistory, text: m(option.label) })
         )
       );
 
@@ -333,17 +332,20 @@ function renderKeys() {
             "div",
             { class: "key-status-cell" },
             !deleted && enabledSwitch,
-          deleted
-            ? el("span", {
-                class: "tag plain",
-                text: m("ui.deleted"),
-                "data-tip": m("ui.removed_from_cpa_configuration_on_value", { v0: new Date(view.deleted_at).toLocaleString(locale()) })
-              })
-            : view.disabled
-              ? el("span", { class: "tag bad", text: m("ui.api_key_disabled") })
-              : view.blocked
-              ? el("span", { class: "tag bad", text: m("ui.quota_exhausted") })
-              : el("span", { class: "tag " + (view.unlimited ? "plain" : "ok"), text: view.unlimited ? m("ui.unlimited") : m("ui.active") })
+            deleted
+              ? el("span", {
+                  class: "tag plain",
+                  text: m("ui.deleted"),
+                  "data-tip": m("ui.removed_from_cpa_configuration_on_value", { v0: new Date(view.deleted_at).toLocaleString(locale()) })
+                })
+              : view.disabled
+                ? el("span", { class: "tag bad", text: m("ui.api_key_disabled") })
+                : view.blocked
+                  ? el("span", { class: "tag bad", text: m("ui.quota_exhausted") })
+                  : el("span", {
+                      class: "tag " + (view.unlimited ? "plain" : "ok"),
+                      text: view.unlimited ? m("ui.unlimited") : m("ui.active")
+                    })
           )
         ),
         el(

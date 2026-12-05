@@ -120,9 +120,7 @@ function beijingDateTime(value) {
       .formatToParts(date)
       .map((part) => [part.type, part.value])
   );
-  return String(
-    m("ui.beijing_datetime_value", { v0: p.year, v1: Number(p.month), v2: Number(p.day), v3: p.hour, v4: p.minute })
-  );
+  return String(m("ui.beijing_datetime_value", { v0: p.year, v1: Number(p.month), v2: Number(p.day), v3: p.hour, v4: p.minute }));
 }
 
 function planExpiryText(view, now = Date.now()) {

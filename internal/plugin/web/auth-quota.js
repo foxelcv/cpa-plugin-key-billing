@@ -120,7 +120,9 @@ function renderQuotaEstimate(row, account) {
 function renderQuotaRow(row, account, estimate) {
   const label = quotaLabel(row);
   const reset = quotaResetMeta(row);
-  const shown = reset?.elapsed ? { ...row, remaining_percent: 100, used: row.used === undefined ? undefined : 0, usage: null, estimate: null } : row;
+  const shown = reset?.elapsed
+    ? { ...row, remaining_percent: 100, used: row.used === undefined ? undefined : 0, usage: null, estimate: null }
+    : row;
   const percent = shown.remaining_percent;
   // The row sits inside the button that opens the drawer, so its tooltips are hover-only.
   const usage =
@@ -131,7 +133,7 @@ function renderQuotaRow(row, account, estimate) {
   const amount = quotaAmount(shown);
   const observed = row.observed_at && m("ui.quota_observed_at_value", { v0: compactResetDate(new Date(row.observed_at)) });
   const projecting = estimate && row.meter && !reset?.elapsed;
-  const own = projecting && account ? shown.estimate?.own_share ?? null : null;
+  const own = projecting && account ? (shown.estimate?.own_share ?? null) : null;
   return el(
     "div",
     { class: "auth-quota-row" + (percent != null ? " level-" + quotaLevel(percent) : "") },
@@ -152,7 +154,8 @@ function renderQuotaRow(row, account, estimate) {
         { class: "auth-quota-foot" },
         usage,
         amount && el("span", { class: "auth-quota-amount", text: amount }),
-        reset && el("span", { class: "auth-quota-reset-after", "data-tip": m("ui.quota_resets_at_value", { v0: reset.at }), text: reset.after })
+        reset &&
+          el("span", { class: "auth-quota-reset-after", "data-tip": m("ui.quota_resets_at_value", { v0: reset.at }), text: reset.after })
       ),
     projecting && renderQuotaEstimate(shown, account)
   );
