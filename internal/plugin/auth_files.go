@@ -52,6 +52,16 @@ func (a *App) authFiles(req ManagementRequest, access viewAccess) ManagementResp
 	if err := timeRangeParams(req.Query, &from, &to); err != nil {
 		return viewErrorResponse(access, err)
 	}
+	if access.APIKey {
+		policy := a.visitorUsage(access)
+		if from.IsZero() || from.Before(policy.HistoryFrom) {
+			from = policy.HistoryFrom
+		}
+		if !to.IsZero() && !from.Before(to) {
+			// No overlap with the key's visible window.
+			from = to
+		}
+	}
 	files, errList := a.listAuthFiles(access, from, to)
 	if errList != nil {
 		if billing.KindOf(errList) == billing.KindInvalid {
@@ -80,7 +90,7 @@ func (a *App) authQuota(req ManagementRequest, access viewAccess) ManagementResp
 		return viewErrorResponse(access, errSave)
 	}
 	credential := quotaCredential{selected.AuthIndex, authCategory(selected.Type)}
-	quotas, errCurrent := a.currentQuotas(access.usageScope(), []quotaCredential{credential})
+	quotas, errCurrent := a.currentQuotas(a.visitorUsage(access).Scope, []quotaCredential{credential})
 	if errCurrent != nil {
 		return viewErrorResponse(access, errCurrent)
 	}
@@ -95,7 +105,8 @@ func (a *App) authFileHistory(req ManagementRequest, access viewAccess) Manageme
 	if selected == nil {
 		return failure
 	}
-	history, err := a.readAuthFileHistory(quotaCredential{selected.AuthIndex, authCategory(selected.Type)}, access.usageScope())
+	policy := a.visitorUsage(access)
+	history, err := a.readAuthFileHistory(quotaCredential{selected.AuthIndex, authCategory(selected.Type)}, policy.Scope, policy.HistoryFrom)
 	if err != nil {
 		return viewErrorResponse(access, err)
 	}
@@ -210,11 +221,19 @@ func (a *App) listAuthFiles(access viewAccess, from, to time.Time) ([]authFileVi
 		indexes[i] = view.AuthIndex
 		credentials[i] = quotaCredential{view.AuthIndex, view.Category}
 	}
-	usage, errUsage := a.store.CredentialUsageStats(indexes, access.usageScope(), from, to)
+	scope := access.usageScope()
+	if access.APIKey {
+		policy := a.visitorUsage(access)
+		scope = policy.Scope
+		if from.IsZero() || from.Before(policy.HistoryFrom) {
+			from = policy.HistoryFrom
+		}
+	}
+	usage, errUsage := a.store.CredentialUsageStats(indexes, scope, from, to)
 	if errUsage != nil {
 		return nil, errUsage
 	}
-	quotas, errQuotas := a.currentQuotas(access.usageScope(), credentials)
+	quotas, errQuotas := a.currentQuotas(scope, credentials)
 	if errQuotas != nil {
 		return nil, errQuotas
 	}

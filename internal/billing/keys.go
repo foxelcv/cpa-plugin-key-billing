@@ -13,9 +13,11 @@ type KeyView struct {
 	Label     string    `json:"label,omitempty"`
 	InConfig  bool      `json:"in_config"`
 	DeletedAt time.Time `json:"deleted_at,omitzero"`
+	CreatedAt time.Time `json:"created_at,omitzero"`
 
 	PlanID             string            `json:"plan_id,omitempty"`
 	PlanName           string            `json:"plan_name,omitempty"`
+	VisitorHistory     string            `json:"visitor_history"`
 	ConcurrencyLimit   int               `json:"concurrency_limit"`
 	CurrentConcurrency int               `json:"current_concurrency"`
 	RouteBindings      RouteBindings     `json:"route_bindings"`
@@ -65,8 +67,10 @@ func (s *Store) keyView(state *State, scope string, key *KeyState, plan *Plan, n
 		Label:              key.Label,
 		InConfig:           key.InConfig,
 		DeletedAt:          key.DeletedAt,
+		CreatedAt:          key.CreatedAt,
 		PlanID:             key.PlanID,
 		PlanName:           planName,
+		VisitorHistory:     NormalizeVisitorHistory(key.VisitorHistory),
 		QuotaView:          quotaView(key.Cycles, plan, s.cfg.CNYPerUSD, now),
 		ConcurrencyLimit:   key.ConcurrencyLimit,
 		CurrentConcurrency: s.activeByScope[scope],
@@ -179,6 +183,27 @@ func (s *Store) SetLabel(scope, label string) error {
 	return err
 }
 
+func (s *Store) SetVisitorHistory(scope, mode string) error {
+	scope = normalizeScope(scope)
+	if scope == "" {
+		return invalidf("API key identifier is required")
+	}
+	mode = NormalizeVisitorHistory(mode)
+
+	_, err := editConfiguration(s, func(state *State) (struct{}, Changes, error) {
+		key := state.Keys[scope]
+		if key == nil {
+			return struct{}{}, Changes{}, notFoundf("API key %q does not exist", scope)
+		}
+		key.VisitorHistory = mode
+		if key.CreatedAt.IsZero() {
+			key.CreatedAt = time.Now().UTC()
+		}
+		return struct{}{}, Changes{Keys: []string{scope}}, nil
+	})
+	return err
+}
+
 func (s *Store) LiveScope(scopes []string) string {
 	result := ""
 	s.read(func(state *State) {
@@ -216,7 +241,7 @@ func (s *State) ensureKey(scope, preview string) *KeyState {
 	}
 	key := s.Keys[scope]
 	if key == nil {
-		key = &KeyState{Preview: preview}
+		key = &KeyState{Preview: preview, CreatedAt: time.Now().UTC(), VisitorHistory: VisitorHistorySinceCreated}
 		s.Keys[scope] = key
 	} else if key.Preview == "" || key.Preview == UnknownKeyPreview {
 		key.Preview = preview
@@ -255,6 +280,14 @@ func (s *Store) SyncKeys(keys []string, allowEmpty bool) (SyncResult, error) {
 			key.Preview = preview
 			if !key.InConfig {
 				result.Added++
+			}
+			if key.CreatedAt.IsZero() {
+				key.CreatedAt = now
+				changed = true
+			}
+			if strings.TrimSpace(key.VisitorHistory) == "" {
+				key.VisitorHistory = VisitorHistorySinceCreated
+				changed = true
 			}
 			if !key.DeletedAt.IsZero() {
 				key.DeletedAt = time.Time{}

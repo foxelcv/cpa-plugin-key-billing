@@ -298,9 +298,14 @@ type quotaPeriodView struct {
 }
 
 // Each listed period carries its whole usage, even from before the 30 days.
-func (a *App) readAuthFileHistory(credential quotaCredential, scope string) (authFileHistoryResponse, error) {
+// historyFrom raises the visible range (for example to a key's created_at).
+func (a *App) readAuthFileHistory(credential quotaCredential, scope string, historyFrom time.Time) (authFileHistoryResponse, error) {
 	now := a.store.Now()
-	response := authFileHistoryResponse{From: now.Add(-quotaHistoryRange), To: now, Windows: []quotaWindowView{}}
+	from := now.Add(-quotaHistoryRange)
+	if !historyFrom.IsZero() && historyFrom.After(from) {
+		from = historyFrom
+	}
+	response := authFileHistoryResponse{From: from, To: now, Windows: []quotaWindowView{}}
 	stats, err := a.store.CredentialUsageStats([]string{credential.authIndex}, scope, response.From, now)
 	if err != nil {
 		return response, err

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.1.0
+
+- API keys gain a per-key **visitor history** setting (`full` / `since_created` / `key_scoped`, default `since_created`), editable anytime from the Keys table or `POST /keys/visitor-history`. The visitor auth-file drawer and list then show either the full account history (with estimates), account usage since the key’s `created_at`, or the previous key-scoped view. Fixes visitor pages that showed empty/zero auth usage and quota-window totals while the admin drawer had real numbers.
+- SQLite schema moves to **v32** (`api_keys.created_at`, `api_keys.visitor_history`); `created_at` is backfilled from the earliest request event when possible. Roll back only together with the state database backup.
+
 ## 1.6.0.0
 
 - Plans gain an optional visitor-facing expiry (`expires_at`) and a `stop_on_expiry` switch. With the switch on, requests on that plan are refused from the expiry on (403, "API key subscription expired at … Contact the administrator to renew."), and the first refusal per key is written to the plugin log. Both fields can be set, changed or cleared at any time with `PATCH /plans` (an empty `expires_at` clears it), so an expired plan resumes as soon as it is extended or the switch is turned off. The visitor page and the plan list show the expiry in Beijing time with the days left; the visitor status reads Expired once it stops serving. The SQLite schema moves to v31 (two new plan columns, migrated automatically); roll back only together with the state database backup.

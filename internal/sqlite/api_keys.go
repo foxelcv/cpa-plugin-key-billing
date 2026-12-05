@@ -11,12 +11,13 @@ import (
 
 const insertKey = `
 INSERT INTO api_keys (
-	scope, preview, label, in_config, deleted_at, plan_id, concurrency_limit,
+	scope, preview, label, in_config, deleted_at, created_at, visitor_history, plan_id, concurrency_limit,
 	cycles_json, route_bindings_json
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(scope) DO UPDATE SET
 	preview = excluded.preview, label = excluded.label, in_config = excluded.in_config,
-	deleted_at = excluded.deleted_at, plan_id = excluded.plan_id,
+	deleted_at = excluded.deleted_at, created_at = excluded.created_at,
+	visitor_history = excluded.visitor_history, plan_id = excluded.plan_id,
 	concurrency_limit = excluded.concurrency_limit,
 	cycles_json = excluded.cycles_json,
 	route_bindings_json = excluded.route_bindings_json`
@@ -37,9 +38,10 @@ func saveKey(tx *sql.Tx, scope string, key *billing.KeyState) error {
 	if err != nil {
 		return err
 	}
+	history := strings.TrimSpace(key.VisitorHistory)
 	_, errKey := tx.Exec(insertKey,
-		scope, key.Preview, key.Label, key.InConfig, nanos(key.DeletedAt), key.PlanID, key.ConcurrencyLimit,
-		string(rawCycles), string(bindings))
+		scope, key.Preview, key.Label, key.InConfig, nanos(key.DeletedAt), nanos(key.CreatedAt), history,
+		key.PlanID, key.ConcurrencyLimit, string(rawCycles), string(bindings))
 	if errKey != nil {
 		return fmt.Errorf("Save API key %s: %w", scope, errKey)
 	}
@@ -53,7 +55,7 @@ func (d *DB) loadKeys(state *billing.State) error {
 		return fmt.Errorf("Fill API key display names: %w", err)
 	}
 	rows, errQuery := d.db.Query(`
-		SELECT scope, preview, label, in_config, deleted_at, plan_id, concurrency_limit,
+		SELECT scope, preview, label, in_config, deleted_at, created_at, visitor_history, plan_id, concurrency_limit,
 			cycles_json, route_bindings_json
 		FROM api_keys`)
 	if errQuery != nil {
@@ -65,17 +67,20 @@ func (d *DB) loadKeys(state *billing.State) error {
 			scope        string
 			key          billing.KeyState
 			deletedAt    int64
+			createdAt    int64
 			cyclesJSON   string
 			bindingsJSON string
 		)
-		if errScan := rows.Scan(&scope, &key.Preview, &key.Label, &key.InConfig, &deletedAt, &key.PlanID, &key.ConcurrencyLimit,
-			&cyclesJSON, &bindingsJSON); errScan != nil {
+		if errScan := rows.Scan(&scope, &key.Preview, &key.Label, &key.InConfig, &deletedAt, &createdAt, &key.VisitorHistory,
+			&key.PlanID, &key.ConcurrencyLimit, &cyclesJSON, &bindingsJSON); errScan != nil {
 			return fmt.Errorf("Read API key list: %w", errScan)
 		}
 		if strings.TrimSpace(scope) == "" || strings.TrimSpace(key.Preview) == "" {
 			return fmt.Errorf("API key identifier and masked preview are required")
 		}
 		key.DeletedAt = timeAt(deletedAt)
+		key.CreatedAt = timeAt(createdAt)
+		key.VisitorHistory = strings.TrimSpace(key.VisitorHistory)
 		if err := json.Unmarshal([]byte(cyclesJSON), &key.Cycles); err != nil {
 			return fmt.Errorf("Read quota cycles: %w", err)
 		}

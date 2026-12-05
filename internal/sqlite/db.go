@@ -17,7 +17,7 @@ import (
 	"cpa-key-billing/internal/billing"
 )
 
-const schemaVersion = 31
+const schemaVersion = 32
 
 type DB struct {
 	db   *sql.DB

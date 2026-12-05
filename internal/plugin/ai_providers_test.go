@@ -27,6 +27,11 @@ func TestAIProviderViewsScopeUsageAndRouting(t *testing.T) {
 	if _, err := app.store.SyncKeys([]string{accountTestKeyA, accountTestKeyB}, false); err != nil {
 		t.Fatal(err)
 	}
+	for _, key := range []string{accountTestKeyA, accountTestKeyB} {
+		if err := app.store.SetVisitorHistory(billing.CallerScope(key), billing.VisitorHistoryKeyScoped); err != nil {
+			t.Fatal(err)
+		}
+	}
 	app.SetHostCaller(hostCredentialsCaller(`[{"id":"config-a","auth_index":"config-a"},{"id":"config-b","auth_index":"config-b"}]`))
 	callOK(t, app, http.MethodPost, routeCredentialsSync, nil, map[string]any{"credentials": []map[string]any{
 		{"config_ref": billing.CredentialFingerprint("entry-a"), "provider": "codex", "auth_index": "config-a", "type": "codex", "key_preview": "sk-dum…1234", "weight": 2},

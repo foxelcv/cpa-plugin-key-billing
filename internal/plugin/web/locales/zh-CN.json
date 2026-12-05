@@ -918,5 +918,14 @@
   "ui.onboard_step_expiry_stop_differs_value": "复用的计划设置为“{v0}”，没有改动，需要的话请到计划里修改",
   "ui.use_key_copy_compact": "复制精简版",
   "ui.use_key_guide_api_key": "API Key：",
-  "ui.use_key_guide_expires": "到期时间："
+  "ui.use_key_guide_expires": "到期时间：",
+  "ui.visitor_history": "访客历史",
+  "ui.visitor_history_for_value": "{v0} 的访客历史可见范围",
+  "ui.visitor_history_tip": "控制访客用量页对认证文件用量和额度窗口的展示。完整历史会包含同一账号上其他 Key 的用量。",
+  "ui.visitor_history_since_created": "自 Key 创建起（账号）",
+  "ui.visitor_history_full": "账号完整历史",
+  "ui.visitor_history_key_scoped": "仅本 Key",
+  "ui.visitor_history_updated": "访客历史设置已更新",
+  "ui.auth_file_usage_full_note": "当前展示该认证文件的全部用量，包含其他 API Key。",
+  "ui.auth_file_usage_since_created_note": "当前展示该认证文件自本 Key 创建起的用量，创建后其他 Key 的用量也会计入。"
 }

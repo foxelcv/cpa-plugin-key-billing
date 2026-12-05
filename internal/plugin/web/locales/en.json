@@ -918,5 +918,14 @@
   "ui.onboard_step_expiry_stop_differs_value": "The reused plan is set to “{v0}” and was left unchanged; edit the plan if needed",
   "ui.use_key_copy_compact": "Copy short guide",
   "ui.use_key_guide_api_key": "API Key:",
-  "ui.use_key_guide_expires": "Expires:"
+  "ui.use_key_guide_expires": "Expires:",
+  "ui.visitor_history": "Visitor history",
+  "ui.visitor_history_for_value": "Visitor history for {v0}",
+  "ui.visitor_history_tip": "Controls what the API key usage page shows for auth-file usage and quota windows. Full history includes other keys on the same accounts.",
+  "ui.visitor_history_since_created": "Since key created (account)",
+  "ui.visitor_history_full": "Full account history",
+  "ui.visitor_history_key_scoped": "This key only",
+  "ui.visitor_history_updated": "Visitor history setting updated",
+  "ui.auth_file_usage_full_note": "Showing the auth file’s full usage, including other API keys.",
+  "ui.auth_file_usage_since_created_note": "Showing this auth file’s usage since this API key was created, including other keys after that time."
 }

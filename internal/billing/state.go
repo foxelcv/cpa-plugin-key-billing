@@ -1,6 +1,9 @@
 package billing
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // State holds everything the request path consults without disk; events are queried from the repository.
 type State struct {
@@ -30,6 +33,23 @@ type LongContextPrice struct {
 	CacheWritePer1M      *float64 `json:"cache_write_per_1m,omitempty"`
 }
 
+// Visitor history modes control what the API-key usage page shows for auth-file
+// usage and quota windows. Empty means VisitorHistorySinceCreated.
+const (
+	VisitorHistoryFull         = "full"
+	VisitorHistorySinceCreated = "since_created"
+	VisitorHistoryKeyScoped    = "key_scoped"
+)
+
+func NormalizeVisitorHistory(mode string) string {
+	switch strings.TrimSpace(mode) {
+	case VisitorHistoryFull, VisitorHistorySinceCreated, VisitorHistoryKeyScoped:
+		return strings.TrimSpace(mode)
+	default:
+		return VisitorHistorySinceCreated
+	}
+}
+
 // KeyState is identified by caller scope; plaintext keys are never stored.
 type KeyState struct {
 	Preview string `json:"preview,omitempty"`
@@ -38,6 +58,8 @@ type KeyState struct {
 	// traffic, possibly another access provider's, which a key-list sync must never delete. Records are permanent.
 	InConfig         bool          `json:"in_config,omitempty"`
 	DeletedAt        time.Time     `json:"deleted_at,omitzero"`
+	CreatedAt        time.Time     `json:"created_at,omitzero"`
+	VisitorHistory   string        `json:"visitor_history,omitempty"`
 	PlanID           string        `json:"plan_id,omitempty"`
 	ConcurrencyLimit int           `json:"concurrency_limit,omitempty"`
 	RouteBindings    RouteBindings `json:"route_bindings"`

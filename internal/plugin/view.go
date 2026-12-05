@@ -168,6 +168,16 @@ func (a *App) usageModels(req ManagementRequest, access viewAccess) ManagementRe
 		}
 	}
 	scope, values := access.usageScope(), req.Query["value"]
+	if access.APIKey && (query.AuthIndex != "" || req.Query.Has("credential_ref")) {
+		policy := a.visitorUsage(access)
+		scope = policy.Scope
+		if query.From.IsZero() || query.From.Before(policy.HistoryFrom) {
+			query.From = policy.HistoryFrom
+		}
+		if !query.To.IsZero() && !query.From.Before(query.To) {
+			query.From = query.To
+		}
+	}
 	switch dimension := req.Query.Get("dimension"); {
 	case dimension == "":
 	case len(values) == 0:

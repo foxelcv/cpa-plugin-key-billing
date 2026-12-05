@@ -367,7 +367,7 @@ func TestQuotaHistoryListsPeriodsThatBeganBeforeTheRangeWhole(t *testing.T) {
 			Model: event.model, RequestedAt: hour(event.at), ResponseHeaders: event.headers,
 			Detail: UsageDetail{InputTokens: event.tokens, TotalTokens: event.tokens}})
 	}
-	history, err := app.readAuthFileHistory(quotaCredential{"codex-1", "codex"}, "")
+	history, err := app.readAuthFileHistory(quotaCredential{"codex-1", "codex"}, "", time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}

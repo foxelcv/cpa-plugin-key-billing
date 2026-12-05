@@ -74,7 +74,7 @@ func migrateSchema(tx *sql.Tx, version int, storedHeaders StoredQuotaHeaders) er
 	if version <= 29 {
 		steps = append(steps, migrateTokenDetails)
 	}
-	steps = append(steps, migratePlanExpiry)
+	steps = append(steps, migratePlanExpiry, migrateVisitorHistory)
 	for _, step := range steps {
 		if err := step(tx); err != nil {
 			return err
@@ -97,6 +97,39 @@ func migratePlanExpiry(tx *sql.Tx) error {
 		if _, err := tx.Exec(`ALTER TABLE plans ADD COLUMN ` + column + ` INTEGER NOT NULL DEFAULT 0`); err != nil {
 			return fmt.Errorf("Add plan expiry: %w", err)
 		}
+	}
+	return nil
+}
+
+func migrateVisitorHistory(tx *sql.Tx) error {
+	for _, column := range []struct{ name, ddl string }{
+		{"created_at", "INTEGER NOT NULL DEFAULT 0"},
+		{"visitor_history", "TEXT NOT NULL DEFAULT 'since_created'"},
+	} {
+		var present int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('api_keys') WHERE name = ?`, column.name).Scan(&present); err != nil {
+			return fmt.Errorf("Inspect api_keys table: %w", err)
+		}
+		if present > 0 {
+			continue
+		}
+		if _, err := tx.Exec(`ALTER TABLE api_keys ADD COLUMN ` + column.name + ` ` + column.ddl); err != nil {
+			return fmt.Errorf("Add api_keys.%s: %w", column.name, err)
+		}
+	}
+	if _, err := tx.Exec(`
+		UPDATE api_keys
+		SET created_at = COALESCE((
+			SELECT MIN(at) FROM request_events WHERE request_events.scope = api_keys.scope AND at > 0
+		), 0)
+		WHERE created_at = 0`); err != nil {
+		return fmt.Errorf("Backfill api_keys.created_at: %w", err)
+	}
+	if _, err := tx.Exec(`
+		UPDATE api_keys
+		SET visitor_history = 'since_created'
+		WHERE trim(visitor_history) = ''`); err != nil {
+		return fmt.Errorf("Backfill api_keys.visitor_history: %w", err)
 	}
 	return nil
 }

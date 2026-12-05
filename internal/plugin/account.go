@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"cpa-key-billing/internal/billing"
 	"cpa-key-billing/internal/messages"
@@ -29,6 +30,9 @@ type accountProfileResponse struct {
 	Identity             accountIdentity `json:"identity"`
 	CanResetAuthQuota    bool            `json:"can_reset_auth_quota"`
 	CanUseUnpricedModels bool            `json:"can_use_unpriced_models"`
+	VisitorHistory       string          `json:"visitor_history,omitempty"`
+	CreatedAt            time.Time       `json:"created_at,omitzero"`
+	ShowAuthEstimates    bool            `json:"show_auth_estimates,omitempty"`
 }
 
 type accountSubscriptionResponse struct {
@@ -60,9 +64,13 @@ func (a *App) accountProfile(access viewAccess) ManagementResponse {
 	response := accountProfileResponse{Tracked: access.Tracked}
 	if access.Tracked {
 		cfg := a.store.Config()
+		policy := a.visitorUsage(access)
 		response.Identity = accountIdentity{Preview: access.Key.Preview, Label: access.Key.Label}
 		response.CanResetAuthQuota = cfg.AllowAPIKeyQuotaReset
 		response.CanUseUnpricedModels = cfg.AllowUnpricedModels
+		response.VisitorHistory = policy.Mode
+		response.CreatedAt = access.Key.CreatedAt
+		response.ShowAuthEstimates = policy.ShowEstimates
 	}
 	return viewJSON(access, http.StatusOK, response)
 }

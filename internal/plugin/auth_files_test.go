@@ -166,6 +166,11 @@ func TestAuthFilesStatisticsFollowTimeRangeAndAccountScope(t *testing.T) {
 	if _, err := app.store.UpsertPrice(billing.CustomPrice{ModelID: "gpt-5.5", PriceRates: billing.PriceRates{InputPer1M: 99}}); err != nil {
 		t.Fatal(err)
 	}
+	for _, key := range []string{accountTestKeyA, accountTestKeyB} {
+		if err := app.store.SetVisitorHistory(billing.CallerScope(key), billing.VisitorHistoryKeyScoped); err != nil {
+			t.Fatal(err)
+		}
+	}
 	app.SetHostCaller(func(method string, _ any) (json.RawMessage, error) {
 		if method != hostAuthList {
 			t.Fatalf("unexpected host method: %s", method)
