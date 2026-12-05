@@ -62,9 +62,13 @@ function renderQuotaMetrics(usage, scale = 1, tooltip = null) {
   );
 }
 
-function renderQuotaBar(percent, label) {
+// Remaining share sets the colour: plenty stays green, a thinning window turns amber, an almost spent one red.
+function quotaLevel(percent) { return percent >= 50 ? "high" : percent >= 20 ? "medium" : "low"; }
+
+// own, when set, marks the presenting key's part of the used share right after the remaining fill.
+function renderQuotaBar(percent, label, own = null) {
   const known = percent != null;
-  const level = percent >= 70 ? "high" : percent >= 30 ? "medium" : "low";
+  const ownWidth = known && own != null ? Math.max(0, Math.min(100 - percent, (100 - percent) * own)) : 0;
   return el(
     "div",
     {
@@ -75,44 +79,82 @@ function renderQuotaBar(percent, label) {
       "aria-valuemax": "100",
       "aria-valuenow": known ? Math.round(percent) : null
     },
-    el("i", { class: "bar-fill " + (known ? level : "high"), style: "width:" + (known ? percent : 0) + "%" })
+    el("i", { class: "bar-fill " + (known ? quotaLevel(percent) : "high"), style: "width:" + (known ? percent : 0) + "%" }),
+    ownWidth > 0 && el("i", { class: "bar-own", style: "left:" + percent + "%;width:" + ownWidth + "%" })
+  );
+}
+
+function quotaMoney(total) { return usageMoney(total.cost_usd, total.charged_in, 2); }
+
+// The projection reads as one sentence: what the used share cost, what a full window would, and what is left.
+function renderQuotaEstimate(row, account) {
+  const estimate = row.estimate;
+  if (!estimate) return el("div", { class: "auth-quota-estimate muted", text: m("ui.quota_estimate_unavailable") });
+  const left = { cost_usd: Math.max(0, estimate.full.cost_usd - estimate.used.cost_usd), charged_in: estimate.full.charged_in };
+  const tip = m("ui.quota_estimate_tokens_tip", {
+    v0: tokens(estimate.used.tokens),
+    v1: tokens(estimate.full.tokens),
+    v2: tokens(Math.max(0, estimate.full.tokens - estimate.used.tokens))
+  });
+  const own = account && estimate.own_share != null;
+  return el(
+    "div",
+    { class: "auth-quota-estimate", "data-tip": tip },
+    el("span", { text: m("ui.quota_estimate_used", { v0: estimate.used_percent.toFixed(0), v1: quotaMoney(estimate.used) }) }),
+    el("span", { class: "auth-quota-estimate-arrow", text: "→" }),
+    el("strong", { text: m("ui.quota_estimate_full", { v0: quotaMoney(estimate.full) }) }),
+    el("span", { class: "auth-quota-estimate-left", text: m("ui.quota_estimate_left", { v0: quotaMoney(left) }) }),
+    own &&
+      el(
+        "span",
+        { class: "auth-quota-estimate-own" },
+        el("i", { class: "auth-quota-own-dot" }),
+        m("ui.quota_estimate_own_share", {
+          v0: (estimate.own_share * 100).toFixed(0),
+          v1: usageMoney(estimate.used.cost_usd * estimate.own_share, estimate.used.charged_in, 2)
+        })
+      )
   );
 }
 
 function renderQuotaRow(row, account, estimate) {
   const label = quotaLabel(row);
   const reset = quotaResetMeta(row);
-  const shown = reset?.elapsed ? { ...row, remaining_percent: 100, used: row.used === undefined ? undefined : 0, usage: null } : row;
+  const shown = reset?.elapsed ? { ...row, remaining_percent: 100, used: row.used === undefined ? undefined : 0, usage: null, estimate: null } : row;
   const percent = shown.remaining_percent;
   // The row sits inside the button that opens the drawer, so its tooltips are hover-only.
   const usage =
     row.meter &&
     (!shown.usage
       ? renderQuotaMetrics(null)
-      : estimate
-        ? renderQuotaMetrics(shown.usage, quotaEstimateScale(100 - percent, shown.usage))
-        : renderQuotaMetrics(shown.usage, 1, shown.usage.tokens > 0 ? modelUsageTooltip(account, shown.usage_query) : null));
+      : renderQuotaMetrics(shown.usage, 1, shown.usage.tokens > 0 ? modelUsageTooltip(account, shown.usage_query) : null));
   const amount = quotaAmount(shown);
   const observed = row.observed_at && m("ui.quota_observed_at_value", { v0: compactResetDate(new Date(row.observed_at)) });
+  const projecting = estimate && row.meter && !reset?.elapsed;
+  const own = projecting && account ? shown.estimate?.own_share ?? null : null;
   return el(
     "div",
-    { class: "auth-quota-row" },
+    { class: "auth-quota-row" + (percent != null ? " level-" + quotaLevel(percent) : "") },
     el(
       "div",
       { class: "auth-quota-head" },
       el("span", { class: "auth-quota-label", "data-tip": label, "data-tip-overflow": "", text: label }),
-      reset && el("span", { class: "auth-quota-reset-after", text: reset.after }),
-      el("span", { class: "auth-quota-value", "data-tip": observed, text: percent != null ? percent.toFixed(0) + "%" : "—" })
+      el(
+        "span",
+        { class: "auth-quota-value", "data-tip": observed },
+        percent != null ? m("ui.quota_remaining_value", { v0: percent.toFixed(0) }) : "—"
+      )
     ),
-    renderQuotaBar(percent, label),
+    renderQuotaBar(percent, label, own),
     (usage || amount || reset) &&
       el(
         "div",
         { class: "auth-quota-foot" },
         usage,
-        amount && el("span", { text: amount }),
-        reset && el("span", { class: "auth-quota-reset-time", text: reset.at })
-      )
+        amount && el("span", { class: "auth-quota-amount", text: amount }),
+        reset && el("span", { class: "auth-quota-reset-after", "data-tip": m("ui.quota_resets_at_value", { v0: reset.at }), text: reset.after })
+      ),
+    projecting && renderQuotaEstimate(shown, account)
   );
 }
 
@@ -190,7 +232,7 @@ function renderAuthFileQuota(file, account) {
       ? el(
           "div",
           { class: "auth-quota-list" },
-          rows.map((row) => renderQuotaRow(row, account, !account && displaySettings.admin.quotaEstimate))
+          rows.map((row) => renderQuotaRow(row, account, displaySettings[account ? "account" : "admin"].quotaEstimate))
         )
       : el("div", { class: "muted small", text: m("ui.the_upstream_returned_no_displayable_quota") })
   );

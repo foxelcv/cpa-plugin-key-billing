@@ -13,6 +13,21 @@ async function saveVisitorHistory(view, mode) {
   });
 }
 
+async function saveKeyDisabled(view, disabled) {
+  await submitKeyChange(view.scope, async () => {
+    await mutateAdmin("POST", "/keys/disabled", { scopes: [view.scope], disabled });
+    notify(m(disabled ? "ui.api_key_disabled_notice" : "ui.api_key_enabled_notice"));
+  });
+}
+
+function setSelectedDisabled(keys, disabled) {
+  return keySelection.run(keys, (_, group) => writeAdmin("POST", "/keys/disabled", { scopes: group.map((key) => key.scope), disabled }), {
+    groupBy: () => "disabled",
+    keepSelection: true,
+    success: m(disabled ? "ui.api_key_disabled_notice" : "ui.api_key_enabled_notice")
+  });
+}
+
 const CUSTOM_CONCURRENCY = "__custom__";
 const CALLER_SCOPE_SALT = "cli-proxy-api:caller-scope:v1\u0000";
 
@@ -113,6 +128,12 @@ function renderKeySelectionActions(keys) {
             )
           : setSelectedConcurrency(keys, value)
     ),
+    keySelection.action(m("ui.disable_api_key"), keys.filter((key) => !key.disabled), (selected) =>
+      openActionDialog(m("ui.disable_api_key_batch", { count: selected.length }), m("ui.disable_api_key_note"), undefined, () =>
+        setSelectedDisabled(selected, true)
+      )
+    ),
+    keySelection.action(m("ui.enable_api_key"), keys.filter((key) => key.disabled), (selected) => setSelectedDisabled(selected, false)),
     keySelection.action(m("ui.routing_rules"), keys, (selected) =>
       editKeyRoutes(selected, (bindings) =>
         keySelection.run(selected, (key) => writeAdmin("PUT", "/keys/routes", { scope: key.scope, bindings }), {
@@ -267,9 +288,27 @@ function renderKeys() {
         )
       );
 
+      const enabledSwitch = switchControl({
+        input: el("input", {
+          type: "checkbox",
+          role: "switch",
+          checked: !view.disabled,
+          disabled: deleted || saving,
+          "aria-label": m("ui.enable_api_key_for_value", { v0: name }),
+          "data-tip": m(view.disabled ? "ui.api_key_disabled_tip" : "ui.api_key_enabled_tip"),
+          onchange: (event) =>
+            guard(async () => {
+              const disable = !event.target.checked;
+              event.target.checked = !view.disabled;
+              if (!disable) return saveKeyDisabled(view, false);
+              openActionDialog(m("ui.disable_api_key"), m("ui.disable_api_key_note"), undefined, () => saveKeyDisabled(view, true));
+            })
+        })
+      });
+
       return el(
         "tr",
-        { class: deleted ? "key-deleted" : "" },
+        { class: deleted ? "key-deleted" : view.disabled ? "key-disabled" : "" },
         el("td", { class: "key-index", text: "#" + (index + 1) }),
         el(
           "td",
@@ -290,15 +329,22 @@ function renderKeys() {
         el(
           "td",
           {},
+          el(
+            "div",
+            { class: "key-status-cell" },
+            !deleted && enabledSwitch,
           deleted
             ? el("span", {
                 class: "tag plain",
                 text: m("ui.deleted"),
                 "data-tip": m("ui.removed_from_cpa_configuration_on_value", { v0: new Date(view.deleted_at).toLocaleString(locale()) })
               })
-            : view.blocked
+            : view.disabled
+              ? el("span", { class: "tag bad", text: m("ui.api_key_disabled") })
+              : view.blocked
               ? el("span", { class: "tag bad", text: m("ui.quota_exhausted") })
               : el("span", { class: "tag " + (view.unlimited ? "plain" : "ok"), text: view.unlimited ? m("ui.unlimited") : m("ui.active") })
+          )
         ),
         el(
           "td",

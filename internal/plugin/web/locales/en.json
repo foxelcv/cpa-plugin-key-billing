@@ -927,5 +927,22 @@
   "ui.visitor_history_key_scoped": "This key only",
   "ui.visitor_history_updated": "Visitor history setting updated",
   "ui.auth_file_usage_full_note": "Showing the auth file’s full usage, including other API keys.",
-  "ui.auth_file_usage_since_created_note": "Showing this auth file’s usage since this API key was created, including other keys after that time."
+  "ui.auth_file_usage_since_created_note": "Showing this auth file’s usage since this API key was created, including other keys after that time.",
+  "ui.quota_estimate_tokens_tip": "Tokens: used {v0} → about {v1} for a full window, about {v2} left",
+  "ui.quota_estimate_used": "Used {v0}% ≈ {v1}",
+  "ui.quota_estimate_full": "Full ≈ {v0}",
+  "ui.quota_estimate_left": "≈ {v0} left",
+  "ui.quota_estimate_own_share": "This key {v0}% (≈ {v1})",
+  "ui.quota_remaining_value": "{v0}% left",
+  "ui.quota_resets_at_value": "Resets {v0}",
+  "ui.api_key_disabled": "Disabled",
+  "ui.api_key_disabled_notice": "API key disabled",
+  "ui.api_key_enabled_notice": "API key enabled",
+  "ui.disable_api_key": "Disable",
+  "ui.enable_api_key": "Enable",
+  "ui.disable_api_key_batch": "Disable {count} API keys",
+  "ui.disable_api_key_note": "A disabled key's requests are refused and it cannot sign in to the visitor page. You can enable it again at any time.",
+  "ui.enable_api_key_for_value": "Enable {v0}",
+  "ui.api_key_disabled_tip": "Disabled: requests and visitor sign-in are refused",
+  "ui.api_key_enabled_tip": "Enabled; click to disable"
 }

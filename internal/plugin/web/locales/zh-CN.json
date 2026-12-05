@@ -927,5 +927,22 @@
   "ui.visitor_history_key_scoped": "仅本 Key",
   "ui.visitor_history_updated": "访客历史设置已更新",
   "ui.auth_file_usage_full_note": "当前展示该认证文件的全部用量，包含其他 API Key。",
-  "ui.auth_file_usage_since_created_note": "当前展示该认证文件自本 Key 创建起的用量，创建后其他 Key 的用量也会计入。"
+  "ui.auth_file_usage_since_created_note": "当前展示该认证文件自本 Key 创建起的用量，创建后其他 Key 的用量也会计入。",
+  "ui.quota_estimate_tokens_tip": "Token：已用 {v0} → 满额约 {v1}，剩余约 {v2}",
+  "ui.quota_estimate_used": "已用 {v0}% ≈ {v1}",
+  "ui.quota_estimate_full": "满额约 {v0}",
+  "ui.quota_estimate_left": "剩余约 {v0}",
+  "ui.quota_estimate_own_share": "本 key 占 {v0}%（≈ {v1}）",
+  "ui.quota_remaining_value": "剩余 {v0}%",
+  "ui.quota_resets_at_value": "重置于 {v0}",
+  "ui.api_key_disabled": "已停用",
+  "ui.api_key_disabled_notice": "API Key 已停用",
+  "ui.api_key_enabled_notice": "API Key 已启用",
+  "ui.disable_api_key": "停用",
+  "ui.enable_api_key": "启用",
+  "ui.disable_api_key_batch": "停用 {count} 个 API Key",
+  "ui.disable_api_key_note": "停用后，这个 key 的请求会被拒绝，也无法登录访问者页面；随时可以重新启用。",
+  "ui.enable_api_key_for_value": "启用 {v0}",
+  "ui.api_key_disabled_tip": "已停用：请求和访问者登录都会被拒绝",
+  "ui.api_key_enabled_tip": "已启用，点击停用"
 }

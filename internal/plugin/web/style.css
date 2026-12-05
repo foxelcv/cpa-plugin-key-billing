@@ -475,6 +475,55 @@ tbody tr:hover { background: var(--bg-hover); }
 }
 .tag.metrics .tag-value { font-weight: 600; }
 .tag.metrics .tag-separator { color: color-mix(in srgb, currentColor 40%, transparent); }
+/* Standalone pages: warm base with soft colored glows that fade out from the top-left corner. */
+:root:not([data-cpamp-plugin-host="true"]):not([data-theme="white"]) {
+  --glow-base: #efeee8;
+  --glow-gold: #e2c492e6;
+  --glow-green: #92c4a4d9;
+  --glow-blue: #a0c0ece6;
+  --glow-pink: #ecc4b4d9;
+  --glow-card: linear-gradient(#fff, #f9f9f7);
+  --glow-card-border: rgb(11 12 12 / 0.1);
+}
+:root:not([data-cpamp-plugin-host="true"])[data-theme="dark"] {
+  --glow-base: #101214;
+  --glow-gold: #8a6a3a73;
+  --glow-green: #3f7a5866;
+  --glow-blue: #3e5f8f73;
+  --glow-pink: #8a5a4a66;
+  --glow-card: linear-gradient(#1b1d20, #16181a);
+  --glow-card-border: rgb(255 255 255 / 0.08);
+}
+:root:not([data-cpamp-plugin-host="true"]):not([data-theme="white"]) body {
+  background-color: var(--glow-base);
+  isolation: isolate;
+}
+:root:not([data-cpamp-plugin-host="true"]):not([data-theme="white"]) body::before,
+:root:not([data-cpamp-plugin-host="true"]):not([data-theme="white"]) body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+:root:not([data-cpamp-plugin-host="true"]):not([data-theme="white"]) body::before {
+  background:
+    radial-gradient(44rem 30rem at 260px 260px, var(--glow-gold), transparent 70%),
+    radial-gradient(40rem 28rem at 240px calc(100% - 300px), var(--glow-green), transparent 70%),
+    radial-gradient(50rem 22rem at 50% 240px, var(--glow-blue), transparent 70%),
+    radial-gradient(40rem 26rem at calc(100% - 300px) 240px, var(--glow-pink), transparent 70%),
+    var(--glow-base);
+}
+:root:not([data-cpamp-plugin-host="true"]):not([data-theme="white"]) body::after {
+  background: var(--glow-base);
+  -webkit-mask: radial-gradient(190% 190% at 0 0, transparent 62%, #000);
+  mask: radial-gradient(190% 190% at 0 0, transparent 62%, #000);
+}
+:root:not([data-cpamp-plugin-host="true"]):not([data-theme="white"]) .card {
+  background: var(--glow-card);
+  border-color: var(--glow-card-border);
+  border-radius: 14px;
+}
 /* CPAMP paints <html> in plugin frames, so the backdrop goes there. */
 :root[data-cpamp-plugin-host="true"] { background: var(--app-bg-gradient, none) fixed var(--app-bg, #eff2f7); }
 :root[data-cpamp-plugin-host="true"] body {
@@ -627,6 +676,14 @@ tbody tr:hover { background: var(--bg-hover); }
   background: color-mix(in srgb, var(--text-primary) 8%, transparent);
   overflow: hidden;
   min-width: 56px;
+  position: relative;
+}
+.bar-own {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: color-mix(in srgb, #3b82f6 60%, transparent);
+  border-radius: 0 999px 999px 0;
 }
 .bar-fill { display: block; height: 100%; border-radius: inherit; transition: width 360ms cubic-bezier(0.23, 1, 0.32, 1); }
 .bar-fill.high { background: var(--quota-high-color); }
@@ -1862,3 +1919,8 @@ button.column-setting-handle { align-self: stretch; width: 32px; cursor: grab; t
 .onboard-step.ok { color: var(--success-color, #16a34a); }
 .onboard-step.bad { color: var(--error-color); }
 .onboard-step.warn { color: var(--warning-color, #d97706); }
+
+/* API key enable switch on the keys tab. */
+.key-status-cell { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+tr.key-disabled > td:not(:last-child) { opacity: 0.6; }
+tr.key-disabled .key-status-cell { opacity: 1; }

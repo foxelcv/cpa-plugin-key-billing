@@ -124,9 +124,10 @@ function resetAuthQuotaMemory(account) {
   owner.authQuotaBatch = null;
 }
 
-// Account usage covers only the presenting key, so only administrators can project it to the whole window.
+// The server projects account-wide usage; visitors also see their own key's share of it.
 function authFileActions(account) {
   const { authQuotaBatch: batch } = authUI(account).owner;
+  const settings = displaySettings[account ? "account" : "admin"];
   return [
     {
       label: batch ? m("ui.updating_value_value", { v0: batch.done, v1: batch.total }) : m("ui.update_quotas"),
@@ -135,19 +136,15 @@ function authFileActions(account) {
       disabled: !!batch || (!account && authSelection.running) || !filteredAuthFiles(account).some(canRefreshAuthQuota),
       run: () => guard(() => refreshFilteredAuthQuotas(account))
     },
-    ...(account
-      ? []
-      : [
-          {
-            label: m("ui.quota_estimate"),
-            icon: "gauge",
-            checked: displaySettings.admin.quotaEstimate,
-            run: () => {
-              setDisplaySetting("quotaEstimate", !displaySettings.admin.quotaEstimate);
-              renderAuthFiles(false);
-            }
-          }
-        ])
+    {
+      label: m("ui.quota_estimate"),
+      icon: "gauge",
+      checked: settings.quotaEstimate,
+      run: () => {
+        setDisplaySetting("quotaEstimate", !settings.quotaEstimate);
+        renderAuthFiles(account);
+      }
+    }
   ];
 }
 

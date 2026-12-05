@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.7.0.0
+
+- API keys gain an administrator **enable switch** on the Keys tab (per row, plus batch Enable/Disable). A disabled key's requests are refused (403 `api_key_disabled`) and it can no longer sign in to the visitor page; enabling it restores both at once. New route `POST /keys/disabled` (`{scopes, disabled}`). SQLite schema moves to **v33** (`api_keys.disabled`, default 0); roll back only together with the state database backup.
+- Auth-file quota windows now carry a server-side **full-window estimate** computed from whole-account usage (used %, used/full/left tokens and cost). Visitors see only the totals plus their own key's share, never other keys' details. The "quota estimate" toggle is available on the visitor page too.
+- Quota rows use a clearer layout: remaining percent on top (colored by level), a slim bar with this key's share highlighted, then amount and reset countdown, and an estimate line "used X% ≈ $A → full ≈ $B, ≈ $C left".
+- Standalone pages get a warm background with soft colored glows fading from the top-left corner (light and dark), and cards with a subtle gradient.
+
 ## 1.6.1.0
 
 - API keys gain a per-key **visitor history** setting (`full` / `since_created` / `key_scoped`, default `since_created`), editable anytime from the Keys table or `POST /keys/visitor-history`. The visitor auth-file drawer and list then show either the full account history (with estimates), account usage since the key’s `created_at`, or the previous key-scoped view. Fixes visitor pages that showed empty/zero auth usage and quota-window totals while the admin drawer had real numbers.
