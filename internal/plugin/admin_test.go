@@ -681,3 +681,30 @@ func TestLargeRouteBindingsSurviveReload(t *testing.T) {
 		t.Fatal("route models were lost after reload")
 	}
 }
+
+func TestDeleteKeysEndpoint(t *testing.T) {
+	app := newConfiguredApp(t)
+	alpha, beta := "sk-alpha-000000001", "sk-beta-0000000002"
+	callOK(t, app, http.MethodPost, routeKeysSync, nil, map[string]any{"keys": []string{alpha, beta}}, http.StatusOK, nil)
+
+	if resp := callManagement(t, app, http.MethodPost, routeKeysDelete, nil, map[string]any{"scopes": []string{}}); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty delete status = %d (body=%s)", resp.StatusCode, resp.Body)
+	}
+	if resp := callManagement(t, app, http.MethodPost, routeKeysDelete, nil, map[string]any{"scopes": []string{"missing"}}); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown delete status = %d (body=%s)", resp.StatusCode, resp.Body)
+	}
+	var result struct {
+		Deleted int `json:"deleted"`
+	}
+	callOK(t, app, http.MethodPost, routeKeysDelete, nil, map[string]any{"scopes": []string{billing.CallerScope(alpha)}}, http.StatusOK, &result)
+	if result.Deleted != 1 {
+		t.Fatalf("result = %+v", result)
+	}
+	keys := keysByScope(t, app)
+	if view := keys[billing.CallerScope(alpha)]; view.InConfig || view.DeletedAt.IsZero() {
+		t.Fatalf("deleted view = %+v", view)
+	}
+	if view := keys[billing.CallerScope(beta)]; !view.InConfig || !view.DeletedAt.IsZero() {
+		t.Fatalf("kept view = %+v", view)
+	}
+}

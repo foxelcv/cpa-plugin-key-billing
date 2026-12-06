@@ -952,5 +952,9 @@
   "ui.host_group_extra_item": "未绑定但在分组：{v0}",
   "ui.host_group_fix": "同步",
   "ui.host_group_multiple_value": "{v0} 在后端有多个凭证分组，未自动同步，请手动处理",
-  "ui.host_group_synced_value": "后端凭证分组已同步：加入 {v0} 个账号，移出 {v1} 个账号"
+  "ui.host_group_synced_value": "后端凭证分组已同步：加入 {v0} 个账号，移出 {v1} 个账号",
+  "ui.delete_api_key": "删除 API Key",
+  "ui.delete_api_key_batch": "删除 {count} 个 API Key",
+  "ui.delete_api_key_note": "将从 CLIProxyAPI 配置中移除该 Key 及其凭证分组，使用它的客户端会立即无法访问。历史用量保留，可在“已删除”筛选中查看；重新添加同一个 Key 会恢复原有设置。",
+  "ui.api_key_deleted_notice": "API Key 已删除"
 }

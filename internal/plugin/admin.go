@@ -294,6 +294,29 @@ func (a *App) setKeyDisabled(req ManagementRequest) ManagementResponse {
 	return JSONResponse(http.StatusOK, struct{}{})
 }
 
+// The UI deletes the keys from CLIProxyAPI first; this records the removal without waiting for the next sync.
+func (a *App) deleteKeys(req ManagementRequest) ManagementResponse {
+	var body struct {
+		Scopes []string `json:"scopes"`
+	}
+	if errDecode := decodeStrict(req.Body, &body); errDecode != nil {
+		return errorResponse(errDecode)
+	}
+	deleted, errDelete := a.store.DeleteKeys(body.Scopes)
+	if errDelete != nil {
+		return errorResponse(errDelete)
+	}
+	live := make(map[string]struct{})
+	for _, key := range a.store.KeyViews() {
+		if key.DeletedAt.IsZero() {
+			live[key.Scope] = struct{}{}
+		}
+	}
+	a.scheduler.prune(live)
+	a.store.AddPluginLog(billing.PluginLogInfo, "Administrator deleted %d API key(s)", deleted)
+	return JSONResponse(http.StatusOK, map[string]any{"deleted": deleted})
+}
+
 func (a *App) setKeyVisitorHistory(req ManagementRequest) ManagementResponse {
 	var body struct {
 		Scope          string `json:"scope"`

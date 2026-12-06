@@ -2,6 +2,7 @@ package billing
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -345,4 +346,53 @@ func TestWindowEditsAndQuotaReset(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDeleteKeysMarksDeletedAndRestoresOnResync(t *testing.T) {
+	now := time.Date(2026, 8, 12, 15, 57, 0, 0, time.UTC)
+	clock := now
+	store := newSyncStore(t, &clock)
+	scope := CallerScope(deletedKeyPlaintext)
+
+	if _, err := store.DeleteKeys(nil); err == nil {
+		t.Fatal("DeleteKeys without scopes was accepted")
+	}
+	if _, err := store.DeleteKeys([]string{scope, "missing"}); err == nil {
+		t.Fatal("DeleteKeys with an unknown scope was accepted")
+	}
+	store.Read(func(state *State) {
+		if !state.Keys[scope].DeletedAt.IsZero() {
+			t.Fatal("rejected DeleteKeys was not atomic")
+		}
+	})
+
+	clock = now.Add(time.Minute)
+	deleted, err := store.DeleteKeys([]string{strings.ToUpper(scope)})
+	if err != nil || deleted != 1 {
+		t.Fatalf("DeleteKeys = %d, %v", deleted, err)
+	}
+	if again, err := store.DeleteKeys([]string{scope}); err != nil || again != 0 {
+		t.Fatalf("repeated DeleteKeys = %d, %v", again, err)
+	}
+	store.Read(func(state *State) {
+		key := state.Keys[scope]
+		if key.InConfig || !key.DeletedAt.Equal(clock) || key.PlanID != "p" {
+			t.Fatalf("deleted key = %+v", key)
+		}
+		if kept := state.Keys[CallerScope(keptKeyPlaintext)]; !kept.DeletedAt.IsZero() || !kept.InConfig {
+			t.Fatalf("other key changed: %+v", kept)
+		}
+	})
+	if result, err := store.SyncKeys([]string{keptKeyPlaintext}, false); err != nil || result.Deleted != 0 {
+		t.Fatalf("SyncKeys after delete = %+v, %v", result, err)
+	}
+	if _, err := store.SyncKeys([]string{keptKeyPlaintext, deletedKeyPlaintext}, false); err != nil {
+		t.Fatal(err)
+	}
+	store.Read(func(state *State) {
+		key := state.Keys[scope]
+		if !key.InConfig || !key.DeletedAt.IsZero() || key.PlanID != "p" {
+			t.Fatalf("re-added key = %+v, want restored with its plan", key)
+		}
+	})
 }

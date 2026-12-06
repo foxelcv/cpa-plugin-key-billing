@@ -1030,6 +1030,7 @@ KEYS[-1]["in_config"] = False
 KEYS[-1]["deleted_at"] = iso(NOW - timedelta(days=1))
 KEYS[-1]["route_bindings"]["route_ids"] = ["economy"]
 LIVE_KEYS = [key for key in KEYS if not key.get("deleted_at")]
+REMOVED_API_KEYS = set()
 
 OPENAI_LAB = {"id": "openai", "name": "OpenAI"}
 GOOGLE_LAB = {"id": "google", "name": "Google"}
@@ -2059,7 +2060,8 @@ def payload_for(path, query):
             for model, price in REFERENCE_PRICES.items() if term in model.lower()
         ]}
     if path in {"/v0/management/config", "/v0/management/api-keys"}:
-        config = {"api-keys": [f"sk-demo-{index:04d}" for index in range(1, len(LIVE_KEYS) + 1)]}
+        config = {"api-keys": [f"sk-demo-{index:04d}" for index in range(1, len(LIVE_KEYS) + 1)
+                               if f"sk-demo-{index:04d}" not in REMOVED_API_KEYS]}
         if path == "/v0/management/config":
             config.update(without_auth_indexes(AI_PROVIDER_LISTS))
         return config
@@ -2407,6 +2409,18 @@ class Handler(BaseHTTPRequestHandler):
                     key["concurrency_limit"] = body.get("concurrency_limit", 0)
                     break
             self.send_json(200, {"ok": True})
+        elif route == ("DELETE", "/v0/management/api-keys"):
+            REMOVED_API_KEYS.add(parse_qs(parsed.query).get("value", [""])[0])
+            self.send_json(200, {"status": "ok"})
+        elif route == ("POST", f"{API_BASE}/keys/delete"):
+            scopes = set(json.loads(request_body or b"{}").get("scopes", []))
+            deleted = 0
+            for key in KEYS:
+                if key["scope"] in scopes and not key.get("deleted_at"):
+                    key["in_config"] = False
+                    key["deleted_at"] = iso(datetime.now(timezone.utc))
+                    deleted += 1
+            self.send_json(200, {"deleted": deleted})
         elif route == ("POST", f"{API_BASE}/keys/sync"):
             self.send_json(200, {"added": 0, "deleted": 0})
         elif route == ("POST", f"{API_BASE}/credentials/sync"):

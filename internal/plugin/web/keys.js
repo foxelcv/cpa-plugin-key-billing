@@ -20,6 +20,27 @@ async function saveKeyDisabled(view, disabled) {
   });
 }
 
+// CLIProxyAPI owns the keys, so they leave its configuration first (which also drops their credential
+// groups); the plugin then marks them deleted at once, keeping history so a re-added key is restored.
+async function deleteAPIKeys(views) {
+  const scopes = new Set(views.map((view) => view.scope));
+  const values = [];
+  for (const value of await fetchConfiguredAPIKeys()) { if (scopes.has(await callerScope(value))) values.push(value.trim()); }
+  for (const value of values) await api("DELETE", "/v0/management/api-keys?value=" + encodeURIComponent(value), null);
+  return writeAdmin("POST", "/keys/delete", { scopes: [...scopes] });
+}
+
+function confirmKeyDeletion(views, save) {
+  const title = views.length === 1 ? m("ui.delete_api_key") : m("ui.delete_api_key_batch", { count: views.length });
+  return openActionDialog(title, m("ui.delete_api_key_note"), undefined, save, m("ui.delete"));
+}
+
+function deleteSelectedKeys(keys) {
+  return confirmKeyDeletion(keys, () =>
+    keySelection.run(keys, (_, group) => deleteAPIKeys(group), { groupBy: () => "delete", success: m("ui.api_key_deleted_notice") })
+  );
+}
+
 function setSelectedDisabled(keys, disabled) {
   return keySelection.run(keys, (_, group) => writeAdmin("POST", "/keys/disabled", { scopes: group.map((key) => key.scope), disabled }), {
     groupBy: () => "disabled",
@@ -137,6 +158,7 @@ function renderKeySelectionActions(keys) {
         )
     ),
     keySelection.action(m("ui.enable_api_key"), keys.filter((key) => key.disabled), (selected) => setSelectedDisabled(selected, false)),
+    keySelection.action(m("ui.delete_api_key"), keys, deleteSelectedKeys, true),
     keySelection.action(m("ui.routing_rules"), keys, (selected) =>
       editKeyRoutes(selected, async (bindings) => {
         await keySelection.run(selected, (key) => writeAdmin("PUT", "/keys/routes", { scope: key.scope, bindings }), {
@@ -368,6 +390,19 @@ function renderKeys() {
                 await mutateAdmin("POST", "/keys/reset", { mode: "all", scopes: [view.scope] });
                 notify(m("ui.subscription_quota_reset"));
               })
+          }),
+          el("button", {
+            class: "link danger",
+            text: m("ui.delete"),
+            disabled: deleted || saving,
+            onclick: () =>
+              confirmKeyDeletion([view], () =>
+                submitKeyChange(view.scope, async () => {
+                  await deleteAPIKeys([view]);
+                  renderPage();
+                  notify(m("ui.api_key_deleted_notice"));
+                })
+              )
           }),
           el("button", {
             class: "link",

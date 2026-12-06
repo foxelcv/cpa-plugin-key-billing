@@ -952,5 +952,9 @@
   "ui.host_group_extra_item": "In group, not bound: {v0}",
   "ui.host_group_fix": "Sync",
   "ui.host_group_multiple_value": "{v0} has several CPA credential groups; not synced automatically",
-  "ui.host_group_synced_value": "CPA credential groups synced: {v0} accounts added, {v1} removed"
+  "ui.host_group_synced_value": "CPA credential groups synced: {v0} accounts added, {v1} removed",
+  "ui.delete_api_key": "Delete API key",
+  "ui.delete_api_key_batch": "Delete {count} API keys",
+  "ui.delete_api_key_note": "The key is removed from the CLIProxyAPI configuration together with its credential groups, and clients using it lose access immediately. Usage history is kept under the Deleted filter; adding the same key again restores its settings.",
+  "ui.api_key_deleted_notice": "API key deleted"
 }

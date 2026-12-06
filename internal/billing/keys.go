@@ -201,6 +201,39 @@ func (s *Store) SetKeyDisabled(scope string, disabled bool) error {
 	return err
 }
 
+// DeleteKeys marks keys removed by an administrator. The caller removes them from the CLIProxyAPI
+// configuration first; like a sync-detected removal, the row keeps its history, bindings and spent quota
+// so that re-adding the same key restores it.
+func (s *Store) DeleteKeys(scopes []string) (int, error) {
+	scopes = normalizeScopes(scopes)
+	if len(scopes) == 0 {
+		return 0, invalidf("API key identifier is required")
+	}
+	now := s.Now()
+	return editConfiguration(s, func(state *State) (int, Changes, error) {
+		for _, scope := range scopes {
+			if state.Keys[scope] == nil {
+				return 0, Changes{}, notFoundf("API key %q does not exist", scope)
+			}
+		}
+		deleted := 0
+		for _, scope := range scopes {
+			key := state.Keys[scope]
+			if key.InConfig || key.DeletedAt.IsZero() {
+				deleted++
+			}
+			key.InConfig = false
+			if key.DeletedAt.IsZero() {
+				key.DeletedAt = now
+			}
+		}
+		if deleted == 0 {
+			return 0, Changes{}, nil
+		}
+		return deleted, Changes{AllKeys: true}, nil
+	})
+}
+
 // KeyDisabled reports whether an administrator switched the key off.
 func (s *Store) KeyDisabled(scope string) bool {
 	disabled := false
