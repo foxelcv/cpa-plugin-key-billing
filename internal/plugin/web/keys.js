@@ -138,11 +138,12 @@ function renderKeySelectionActions(keys) {
     ),
     keySelection.action(m("ui.enable_api_key"), keys.filter((key) => key.disabled), (selected) => setSelectedDisabled(selected, false)),
     keySelection.action(m("ui.routing_rules"), keys, (selected) =>
-      editKeyRoutes(selected, (bindings) =>
-        keySelection.run(selected, (key) => writeAdmin("PUT", "/keys/routes", { scope: key.scope, bindings }), {
+      editKeyRoutes(selected, async (bindings) => {
+        await keySelection.run(selected, (key) => writeAdmin("PUT", "/keys/routes", { scope: key.scope, bindings }), {
           success: m("ui.api_key_routing_rules_saved")
-        })
-      )
+        });
+        await syncKeyHostGroups(selected, bindings);
+      })
     )
   ];
 }
@@ -180,6 +181,7 @@ function renderKeys() {
   if (currentRole !== "admin" || currentTab !== "keys") return false;
   closeHoverTooltip();
   if (renderDataPending($("keys-body"), [resources.admin.keys], m("ui.loading"), "empty section-loading")) return;
+  refreshHostGroupReport();
   const plans = resources.admin.plans.value;
   renderCollection($("keys-body"), filteredKeys(), {
     selection: keySelection,
@@ -406,7 +408,8 @@ function renderKeyRoutes(view) {
         : [el("div", { class: "key-route-line muted", text: m("ui.all_routes") })]),
       names.length > 3
         ? el("div", { class: "key-route-more", text: "…", "aria-label": m("ui.value_more", { v0: names.length - 3 }) })
-        : null
+        : null,
+      renderHostGroupWarning(view, disabled)
     ),
     el(
       "div",
@@ -443,6 +446,7 @@ function renderKeyRoutes(view) {
             editKeyRoutes([view], async (bindings) => {
               await mutateAdmin("PUT", "/keys/routes", { scope: view.scope, bindings });
               notify(m("ui.api_key_routing_rules_saved"));
+              await syncKeyHostGroups([view], bindings);
             })
           )
       })
@@ -535,4 +539,109 @@ function confirmQuotaReset() {
       if (result.keys || result.pools) notify(m("ui.subscription_quota_reset")); else notify(m("ui.no_quotas_to_reset"), "info");
     }
   );
+}
+
+// CLIProxyAPI narrows upstream credentials to the key's credential group before these routing rules run, so a
+// credential on a key's allowlist is reachable only when its auth file carries that group. Saving a key's
+// credential allowlist writes the group to the bound auth files; the report flags rows that drifted apart.
+const hostGroupState = { report: new Map(), loading: false, loadedAt: 0 };
+const HOST_GROUP_REPORT_TTL_MS = 60000;
+
+async function hostKeyGroups() {
+  const [configured, result] = await Promise.all([
+    fetchConfiguredAPIKeys(),
+    api("GET", "/v0/management/api-key-credential-groups", null).catch(() => ({}))
+  ]);
+  const groups = result["api-key-credential-groups"] || {};
+  const byScope = new Map();
+  for (const raw of configured) {
+    const key = raw.trim();
+    byScope.set(await callerScope(key), { key, groups: (groups[key] || groups[raw] || []).filter(Boolean) });
+  }
+  return byScope;
+}
+
+function hostGroupName(view) {
+  const base = String(view.label || "").split("--")[0].replace(/\u4e13\u7528$/, "").trim().toLowerCase().replace(/[^a-z0-9_.-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return (base || "key") + "-" + view.scope.slice(0, 6);
+}
+
+async function refreshHostGroupReport(force = false) {
+  if (hostGroupState.loading || (!force && Date.now() - hostGroupState.loadedAt < HOST_GROUP_REPORT_TTL_MS)) return;
+  hostGroupState.loading = true;
+  try {
+    const byScope = await hostKeyGroups();
+    const groups = {};
+    for (const view of resources.admin.keys.value || []) {
+      if (!view.deleted_at && byScope.has(view.scope)) groups[view.scope] = byScope.get(view.scope).groups;
+    }
+    const result = await plugin("POST", "/keys/host-groups", { groups }, { command: true });
+    hostGroupState.report = new Map((result.keys || []).map((entry) => [entry.scope, entry]));
+    hostGroupState.loadedAt = Date.now();
+    renderKeys();
+  } catch { hostGroupState.loadedAt = Date.now(); } finally { hostGroupState.loading = false; }
+}
+
+function hostGroupFileText(file) { return file.email || file.name; }
+
+function renderHostGroupWarning(view, disabled) {
+  const entry = hostGroupState.report.get(view.scope);
+  if (!entry || view.deleted_at) return null;
+  const missing = entry.missing || [];
+  const extra = entry.extra || [];
+  if (!missing.length && !extra.length) return null;
+  const lines = [];
+  if (missing.length) lines.push(m("ui.host_group_missing_value", { v0: missing.length }));
+  if (extra.length) lines.push(m("ui.host_group_extra_value", { v0: extra.length }));
+  const tooltip = () => [
+    el("div", { class: "hover-tooltip-heading", text: m("ui.host_group_tooltip_heading") }),
+    ...missing.map((file) => el("div", { text: m("ui.host_group_missing_item", { v0: hostGroupFileText(file) }) })),
+    ...extra.map((file) => el("div", { text: m("ui.host_group_extra_item", { v0: hostGroupFileText(file) }) }))
+  ];
+  return el(
+    "div",
+    { class: "key-route-line key-host-group-warning", ...hoverTooltipProps(tooltip, true) },
+    el("span", { class: "warning-text", text: "\u26a0 " + lines.join(DISPLAY_SEPARATOR) }),
+    el("button", {
+      type: "button",
+      class: "link",
+      text: m("ui.host_group_fix"),
+      disabled,
+      onclick: () =>
+        guard(() => {
+          closeHoverTooltip();
+          return submitKeyChange(view.scope, () => syncKeyHostGroups([view], view.route_bindings));
+        })
+    })
+  );
+}
+
+async function syncKeyHostGroups(views, bindings) {
+  if (!(bindings?.credential_ids || []).length) return;
+  const byScope = await hostKeyGroups();
+  let added = 0;
+  let removed = 0;
+  const problems = [];
+  for (const view of views) {
+    const entry = byScope.get(view.scope);
+    if (!entry) continue;
+    let groups = entry.groups;
+    if (groups.length > 1) {
+      problems.push(m("ui.host_group_multiple_value", { v0: apiKeyIdentity(view).primary }));
+      continue;
+    }
+    try {
+      if (!groups.length) {
+        groups = [hostGroupName(view)];
+        await api("PATCH", "/v0/management/api-key-credential-groups", { key: entry.key, groups });
+      }
+      const result = await plugin("POST", "/keys/host-groups/sync", { scope: view.scope, group: groups[0] }, { command: true });
+      added += (result.added || []).length;
+      removed += (result.removed || []).length;
+    } catch (error) { problems.push(apiKeyIdentity(view).primary + ": " + (error?.message || String(error))); }
+  }
+  if (added || removed) notify(m("ui.host_group_synced_value", { v0: added, v1: removed }));
+  if (problems.length) notify(problems.join("\n"), "warning");
+  await refreshHostGroupReport(true);
 }

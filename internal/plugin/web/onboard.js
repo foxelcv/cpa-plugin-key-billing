@@ -632,7 +632,7 @@ async function runOnboardEntry(entry, form) {
   onboardStep(m("ui.onboard_step_group_value", { v0: entry.cg }), "ok");
   const sub = buildSubscription(form);
   for (const file of entry.accounts) {
-    const body = { name: file.name, credential_group: entry.cg, note: buildNote(file.email || file.name, form) };
+    const body = { name: file.name, note: buildNote(file.email || file.name, form) };
     if (sub) body.subscription = sub;
     await api("PATCH", "/v8/management/credentials/fields", body);
   }
@@ -649,7 +649,14 @@ async function runOnboardEntry(entry, form) {
   const limit = Number(String(form.concurrency ?? "").trim() || 0);
   await mutateAdmin("POST", "/keys/concurrency", { scope, concurrency_limit: limit });
   const refs = await Promise.all(entry.accounts.map((f) => credentialRef(f.name)));
-  await mutateAdmin("PUT", "/keys/routes", { scope, bindings: { ...(view.route_bindings || {}), credential_ids: refs } });
+  // Adding accounts to an existing key keeps the accounts it already had.
+  const keptRefs = view.route_bindings?.credential_ids || [];
+  await mutateAdmin("PUT", "/keys/routes", {
+    scope,
+    bindings: { ...(view.route_bindings || {}), credential_ids: [...new Set([...keptRefs, ...refs])] }
+  });
+  // The plugin writes the key's credential group into each bound auth file, keeping groups the files already carry.
+  await plugin("POST", "/keys/host-groups/sync", { scope, group: entry.cg }, { command: true });
   const plan = await ensureExpiryPlan(form);
   if (plan && view.plan_id !== plan) await mutateAdmin("POST", "/keys/bind", { scope, plan_id: plan });
   onboardStep(m("ui.onboard_step_billing"), "ok");

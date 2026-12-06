@@ -90,6 +90,8 @@ var managementEndpoints = []managementEndpoint{
 	{http.MethodPatch, routeRoutes, "Update routing rule", (*App).updateRoute},
 	{http.MethodDelete, routeRoutes, "Delete routing rule and remove its bindings", (*App).deleteRoute},
 	{http.MethodPut, routeKeysRoutes, "Update API key routing bindings", (*App).setKeyRoutes},
+	{http.MethodPost, routeKeysHostGroups, "Compare API key credential bindings with CLIProxyAPI credential groups", (*App).hostGroupStatus},
+	{http.MethodPost, routeKeysHostSync, "Write an API key's credential group to its bound auth files", (*App).syncHostGroups},
 	{http.MethodPost, routeKeysBind, "Bind API key to subscription plan", (*App).bindKey},
 	{http.MethodPost, routeKeysUnbind, "Unbind API key from subscription plan", (*App).unbindKey},
 	{http.MethodPost, routeKeysReset, "Reset subscription quotas for selected API keys", (*App).resetKeys},

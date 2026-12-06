@@ -944,5 +944,13 @@
   "ui.disable_api_key_note": "停用后，这个 key 的请求会被拒绝，也无法登录访问者页面；随时可以重新启用。",
   "ui.enable_api_key_for_value": "启用 {v0}",
   "ui.api_key_disabled_tip": "已停用：请求和访问者登录都会被拒绝",
-  "ui.api_key_enabled_tip": "已启用，点击停用"
+  "ui.api_key_enabled_tip": "已启用，点击停用",
+  "ui.host_group_missing_value": "{v0} 个已绑定账号后端未路由",
+  "ui.host_group_extra_value": "{v0} 个账号在后端分组但未绑定",
+  "ui.host_group_tooltip_heading": "前端绑定与后端凭证分组不一致",
+  "ui.host_group_missing_item": "未路由：{v0}",
+  "ui.host_group_extra_item": "未绑定但在分组：{v0}",
+  "ui.host_group_fix": "同步",
+  "ui.host_group_multiple_value": "{v0} 在后端有多个凭证分组，未自动同步，请手动处理",
+  "ui.host_group_synced_value": "后端凭证分组已同步：加入 {v0} 个账号，移出 {v1} 个账号"
 }

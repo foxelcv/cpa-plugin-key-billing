@@ -944,5 +944,13 @@
   "ui.disable_api_key_note": "A disabled key's requests are refused and it cannot sign in to the visitor page. You can enable it again at any time.",
   "ui.enable_api_key_for_value": "Enable {v0}",
   "ui.api_key_disabled_tip": "Disabled: requests and visitor sign-in are refused",
-  "ui.api_key_enabled_tip": "Enabled; click to disable"
+  "ui.api_key_enabled_tip": "Enabled; click to disable",
+  "ui.host_group_missing_value": "{v0} bound accounts not routed by CPA",
+  "ui.host_group_extra_value": "{v0} accounts in the CPA group but not bound",
+  "ui.host_group_tooltip_heading": "Bindings differ from CPA credential groups",
+  "ui.host_group_missing_item": "Not routed: {v0}",
+  "ui.host_group_extra_item": "In group, not bound: {v0}",
+  "ui.host_group_fix": "Sync",
+  "ui.host_group_multiple_value": "{v0} has several CPA credential groups; not synced automatically",
+  "ui.host_group_synced_value": "CPA credential groups synced: {v0} accounts added, {v1} removed"
 }

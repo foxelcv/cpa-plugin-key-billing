@@ -1955,3 +1955,6 @@ tr.key-disabled .key-status-cell { opacity: 1; }
   border-radius: 14px;
   backdrop-filter: none;
 }
+
+.key-host-group-warning { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.key-host-group-warning .warning-text { color: var(--amber-text); font-size: 12px; }
