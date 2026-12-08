@@ -15,9 +15,43 @@ async function saveVisitorHistory(view, mode) {
 
 async function saveKeyDisabled(view, disabled) {
   await submitKeyChange(view.scope, async () => {
-    await mutateAdmin("POST", "/keys/disabled", { scopes: [view.scope], disabled });
+    await writeKeysDisabled([view.scope], disabled);
+    renderPage();
     notify(m(disabled ? "ui.api_key_disabled_notice" : "ui.api_key_enabled_notice"));
   });
+}
+
+// A disabled key leaves CLIProxyAPI's api-keys so that it is refused at authentication, before moderation.
+// The plugin keeps its plaintext and credential groups (which CLIProxyAPI prunes with the key) and hands them
+// back on enable; billing state never leaves the plugin. The next key sync makes the plugin forget the plaintext.
+async function writeKeysDisabled(scopes, disabled) {
+  if (!disabled) {
+    const result = await writeAdmin("POST", "/keys/disabled", { scopes, disabled: false });
+    for (const entry of result.restore || []) {
+      await api("PATCH", "/v0/management/api-keys", { old: entry.key, new: entry.key });
+      if (entry.groups?.length) await api("PATCH", "/v0/management/api-key-credential-groups", { key: entry.key, groups: entry.groups });
+    }
+    if ((result.restore || []).length) await syncConfiguredKeys();
+    return result;
+  }
+  const byScope = await hostKeyGroups();
+  const keys = [];
+  const groups = {};
+  for (const scope of scopes) {
+    const entry = byScope.get(scope);
+    if (!entry) continue;
+    keys.push(entry.key);
+    if (entry.groups.length) groups[scope] = entry.groups;
+  }
+  const result = await writeAdmin("POST", "/keys/disabled", { scopes, disabled: true, keys, groups });
+  for (const key of keys) await api("DELETE", "/v0/management/api-keys?value=" + encodeURIComponent(key), null);
+  if (keys.length) await syncConfiguredKeys();
+  return result;
+}
+
+async function syncConfiguredKeys() {
+  await plugin("POST", "/keys/sync", { keys: await fetchConfiguredAPIKeys(), allow_empty: true }, { command: true });
+  applyAdminView({ keys: await fetchAdminCollection("keys") }, resources.admin.models.value);
 }
 
 // CLIProxyAPI owns the keys, so they leave its configuration first (which also drops their credential
@@ -42,11 +76,11 @@ function deleteSelectedKeys(keys) {
 }
 
 function setSelectedDisabled(keys, disabled) {
-  return keySelection.run(keys, (_, group) => writeAdmin("POST", "/keys/disabled", { scopes: group.map((key) => key.scope), disabled }), {
-    groupBy: () => "disabled",
-    keepSelection: true,
-    success: m(disabled ? "ui.api_key_disabled_notice" : "ui.api_key_enabled_notice")
-  });
+  return keySelection.run(
+    keys,
+    (_, group) => writeKeysDisabled(group.map((key) => key.scope), disabled),
+    { groupBy: () => "disabled", keepSelection: true, success: m(disabled ? "ui.api_key_disabled_notice" : "ui.api_key_enabled_notice") }
+  );
 }
 
 const CUSTOM_CONCURRENCY = "__custom__";
@@ -204,6 +238,7 @@ function renderKeys() {
   closeHoverTooltip();
   if (renderDataPending($("keys-body"), [resources.admin.keys], m("ui.loading"), "empty section-loading")) return;
   refreshHostGroupReport();
+  refreshGuardSync();
   const plans = resources.admin.plans.value;
   renderCollection($("keys-body"), filteredKeys(), {
     selection: keySelection,
@@ -214,6 +249,7 @@ function renderKeys() {
       m("ui.routing_rules"),
       m("ui.concurrency_limit"),
       m("ui.visitor_history"),
+      m("ui.guard_column"),
       m("ui.subscription_quota"),
       m("ui.status"),
       m("ui.actions")
@@ -348,6 +384,7 @@ function renderKeys() {
         el("td", {}, renderKeyRoutes(view)),
         el("td", {}, concurrency),
         el("td", {}, visitorHistory),
+        el("td", {}, renderKeyGuard(view, deleted || saving)),
         el("td", {}, usage),
         el(
           "td",

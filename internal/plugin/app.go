@@ -28,6 +28,7 @@ type App struct {
 	scheduler             subsetScheduler
 	pending               map[string]pendingRouteLog
 	pendingSequence       uint64
+	guardSync             guardSyncStatus
 }
 
 func (a *App) SetHostCaller(caller HostCaller) {

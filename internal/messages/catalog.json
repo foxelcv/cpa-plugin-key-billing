@@ -645,5 +645,61 @@
       "%s",
       "%s"
     ]
+  },
+  "Trust tier must be trusted, normal, probation or empty": {
+    "key": "backend.trust_tier_must_be_trusted_normal_probation_or_empty",
+    "formats": []
+  },
+  "Review profile must be 1 to 64 letters, digits, hyphens or underscores": {
+    "key": "backend.review_profile_must_be_1_to_64_letters_digits_hyphens_or_underscores",
+    "formats": []
+  },
+  "The API key does not match the selected key": {
+    "key": "backend.the_api_key_does_not_match_the_selected_key",
+    "formats": []
+  },
+  "Host caller rule %d is not an object": {
+    "key": "backend.host_caller_rule_value_is_not_an_object",
+    "formats": [
+      "%d"
+    ]
+  },
+  "Administrator set moderation trust settings for %d API key(s)": {
+    "key": "backend.administrator_set_moderation_trust_settings_for_value_api_keys",
+    "formats": [
+      "%d"
+    ]
+  },
+  "Moderation trust settings sync to CLIProxyAPI failed: %s": {
+    "key": "backend.moderation_trust_settings_sync_to_cliproxyapi_failed_value",
+    "formats": [
+      "%s"
+    ]
+  },
+  "This CLIProxyAPI version does not support moderation; key trust settings were not synced and its configuration was not changed": {
+    "key": "backend.this_cliproxyapi_version_does_not_support_moderation_not_synced",
+    "formats": []
+  },
+  "CLIProxyAPI has no moderation section; key trust settings were not synced and its configuration was not changed": {
+    "key": "backend.cliproxyapi_has_no_moderation_section_not_synced",
+    "formats": []
+  },
+  "Too many host caller rules": {
+    "key": "backend.too_many_host_caller_rules",
+    "formats": []
+  },
+  "API key values are only accepted when disabling": {
+    "key": "backend.api_key_values_are_only_accepted_when_disabling",
+    "formats": []
+  },
+  "An API key can keep at most %d credential groups": {
+    "key": "backend.an_api_key_can_keep_at_most_value_credential_groups",
+    "formats": [
+      "%d"
+    ]
+  },
+  "Credential group names must be single-line and at most 128 bytes": {
+    "key": "backend.credential_group_names_must_be_single_line_and_at_most_128_bytes",
+    "formats": []
   }
 }

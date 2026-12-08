@@ -100,6 +100,10 @@ var managementEndpoints = []managementEndpoint{
 	{http.MethodPost, routeKeysConcurrency, "Set API key concurrency limit", (*App).setKeyConcurrency},
 	{http.MethodPost, routeKeysVisitorHistory, "Set API key visitor history visibility", (*App).setKeyVisitorHistory},
 	{http.MethodPost, routeKeysDisabled, "Enable or disable API keys", (*App).setKeyDisabled},
+	{http.MethodPost, routeKeysGuard, "Set API key moderation trust tier and review profile", (*App).setKeyGuard},
+	{http.MethodPost, routeKeysGuardPlan, "Plan the CLIProxyAPI moderation caller rules for API keys", (*App).planGuardSync},
+	{http.MethodPost, routeKeysGuardResult, "Record the outcome of a moderation caller rule sync", (*App).recordGuardSync},
+	{http.MethodGet, routeKeysGuardStatus, "View moderation caller rule sync status", (*App).guardSyncState},
 	{http.MethodPost, routeKeysSync, "Sync API keys from CLIProxyAPI", (*App).syncKeys},
 	{http.MethodPost, routeKeysDelete, "Mark API keys removed from CLIProxyAPI as deleted", (*App).deleteKeys},
 	{http.MethodPost, routeCredentialsSync, "Sync configured credentials", (*App).syncConfiguredCredentials},
@@ -256,7 +260,7 @@ func (a *App) mutateWithView(req ManagementRequest, path string, handle func(*Ap
 	}
 	view := map[string]any{}
 	switch path {
-	case routePlans, routePlansReset, routeRoutes, routeKeysBind, routeKeysUnbind, routeKeysReset, routeKeysLabel, routeKeysConcurrency, routeKeysVisitorHistory, routeKeysDisabled, routeKeysDelete, routeKeysRoutes:
+	case routePlans, routePlansReset, routeRoutes, routeKeysBind, routeKeysUnbind, routeKeysReset, routeKeysLabel, routeKeysConcurrency, routeKeysVisitorHistory, routeKeysDisabled, routeKeysDelete, routeKeysRoutes, routeKeysGuard, routeKeysGuardResult:
 		view["keys"] = a.keyRows()
 		if path == routePlans || path == routePlansReset || path == routeKeysReset {
 			view["plans"] = a.store.PlanViews()

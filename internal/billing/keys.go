@@ -15,10 +15,15 @@ type KeyView struct {
 	DeletedAt time.Time `json:"deleted_at,omitzero"`
 	CreatedAt time.Time `json:"created_at,omitzero"`
 
-	PlanID             string            `json:"plan_id,omitempty"`
-	PlanName           string            `json:"plan_name,omitempty"`
-	VisitorHistory     string            `json:"visitor_history"`
-	Disabled           bool              `json:"disabled"`
+	PlanID         string `json:"plan_id,omitempty"`
+	PlanName       string `json:"plan_name,omitempty"`
+	VisitorHistory string `json:"visitor_history"`
+	Disabled       bool   `json:"disabled"`
+	GuardTier      string `json:"guard_tier,omitempty"`
+	GuardProfile   string `json:"guard_profile,omitempty"`
+	GuardSync      string `json:"guard_sync"`
+	// Parked: disabled through the panel and removed from CLIProxyAPI, restorable on enable.
+	Parked             bool              `json:"parked,omitempty"`
 	ConcurrencyLimit   int               `json:"concurrency_limit"`
 	CurrentConcurrency int               `json:"current_concurrency"`
 	RouteBindings      RouteBindings     `json:"route_bindings"`
@@ -73,6 +78,10 @@ func (s *Store) keyView(state *State, scope string, key *KeyState, plan *Plan, n
 		PlanName:           planName,
 		VisitorHistory:     NormalizeVisitorHistory(key.VisitorHistory),
 		Disabled:           key.Disabled,
+		GuardTier:          key.GuardTier,
+		GuardProfile:       key.GuardProfile,
+		GuardSync:          guardSyncState(key),
+		Parked:             key.Disabled && key.RestoreSecret != "" && !key.InConfig,
 		QuotaView:          quotaView(key.Cycles, plan, s.cfg.CNYPerUSD, now),
 		ConcurrencyLimit:   key.ConcurrencyLimit,
 		CurrentConcurrency: s.activeByScope[scope],
@@ -358,9 +367,20 @@ func (s *Store) SyncKeys(keys []string, allowEmpty bool) (SyncResult, error) {
 				key.InConfig = true
 				changed = true
 			}
+			// Back in CLIProxyAPI: the plugin no longer needs the plaintext.
+			if key.RestoreSecret != "" && !key.Disabled {
+				key.RestoreSecret, key.RestoreGroups = "", nil
+				changed = true
+			}
 		}
 		for scope, key := range state.Keys {
 			if _, listed := scopes[scope]; listed || key == nil {
+				continue
+			}
+			if key.InConfig && key.Disabled && key.RestoreSecret != "" {
+				// Parked by the panel's disable switch, not deleted: keep it visible and restorable.
+				key.InConfig = false
+				changed = true
 				continue
 			}
 			if key.InConfig {

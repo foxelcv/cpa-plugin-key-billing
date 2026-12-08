@@ -74,7 +74,7 @@ func migrateSchema(tx *sql.Tx, version int, storedHeaders StoredQuotaHeaders) er
 	if version <= 29 {
 		steps = append(steps, migrateTokenDetails)
 	}
-	steps = append(steps, migratePlanExpiry, migrateVisitorHistory, migrateKeyDisabled)
+	steps = append(steps, migratePlanExpiry, migrateVisitorHistory, migrateKeyDisabled, migrateKeyGuard)
 	for _, step := range steps {
 		if err := step(tx); err != nil {
 			return err
@@ -836,4 +836,27 @@ func migrateQuotaWindows(tx *sql.Tx) error {
         ALTER TABLE api_keys DROP COLUMN cycle_end_at;
         ALTER TABLE api_keys DROP COLUMN cycle_spent_usd;`)
 	return err
+}
+
+// Schema 34 adds the per-key moderation tier/profile synced into CLIProxyAPI's
+// moderation.trust_policy.callers, the last synced value, and the plaintext a disabled
+// key needs to be written back into CLIProxyAPI's api-keys on re-enable.
+func migrateKeyGuard(tx *sql.Tx) error {
+	for _, column := range []string{"guard_tier", "guard_profile", "guard_synced", "restore_secret", "restore_groups_json"} {
+		var present int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('api_keys') WHERE name = ?`, column).Scan(&present); err != nil {
+			return fmt.Errorf("Inspect api_keys table: %w", err)
+		}
+		if present > 0 {
+			continue
+		}
+		def := "''"
+		if column == "restore_groups_json" {
+			def = "'[]'"
+		}
+		if _, err := tx.Exec(`ALTER TABLE api_keys ADD COLUMN ` + column + ` TEXT NOT NULL DEFAULT ` + def); err != nil {
+			return fmt.Errorf("Add api_keys.%s: %w", column, err)
+		}
+	}
+	return nil
 }
