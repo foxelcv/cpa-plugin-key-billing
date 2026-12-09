@@ -270,15 +270,13 @@ func (a *App) setKeyConcurrency(req ManagementRequest) ManagementResponse {
 	return JSONResponse(http.StatusOK, struct{}{})
 }
 
+// setKeyDisabled flips the plugin's own flag (refused before routing). The page flips
+// CLIProxyAPI's access.disabled-api-keys itself, as it does for credential groups, so the
+// plugin never sees a plaintext key; decodeStrict refuses any extra field.
 func (a *App) setKeyDisabled(req ManagementRequest) ManagementResponse {
 	var body struct {
 		Scopes   []string `json:"scopes"`
 		Disabled bool     `json:"disabled"`
-		// Keys optionally carries the plaintext of keys being disabled, so the page can
-		// remove them from CLIProxyAPI's api-keys and restore them on re-enable.
-		Keys []string `json:"keys,omitempty"`
-		// Groups optionally carries each disabled key's api-key-credential-groups by scope.
-		Groups map[string][]string `json:"groups,omitempty"`
 	}
 	if errDecode := decodeStrict(req.Body, &body); errDecode != nil {
 		return errorResponse(errDecode)
@@ -286,34 +284,9 @@ func (a *App) setKeyDisabled(req ManagementRequest) ManagementResponse {
 	if len(body.Scopes) == 0 {
 		body.Scopes = []string{""}
 	}
-	selected := make(map[string]struct{}, len(body.Scopes))
 	for _, scope := range body.Scopes {
-		selected[strings.ToLower(strings.TrimSpace(scope))] = struct{}{}
-	}
-	plaintext := make(map[string]string, len(body.Keys))
-	if len(body.Keys) > 0 && !body.Disabled {
-		return JSONError(http.StatusBadRequest, "invalid", "API key values are only accepted when disabling")
-	}
-	for _, key := range body.Keys {
-		scope := billing.CallerScope(key)
-		if _, ok := selected[scope]; !ok || scope == "" {
-			return jsonMessageError(http.StatusBadRequest, "invalid", messages.New("The API key does not match the selected key"))
-		}
-		plaintext[scope] = key
-	}
-	restore := []billing.KeyRestore{}
-	for _, scope := range body.Scopes {
-		scope = strings.ToLower(strings.TrimSpace(scope))
-		var groups []string
-		if plaintext[scope] != "" {
-			groups = body.Groups[scope]
-		}
-		entry, errSet := a.store.SetKeyDisabledWithSecret(scope, body.Disabled, plaintext[scope], groups)
-		if errSet != nil {
+		if errSet := a.store.SetKeyDisabled(scope, body.Disabled); errSet != nil {
 			return errorResponse(errSet)
-		}
-		if entry.Key != "" {
-			restore = append(restore, entry)
 		}
 	}
 	state := "enabled"
@@ -321,10 +294,7 @@ func (a *App) setKeyDisabled(req ManagementRequest) ManagementResponse {
 		state = "disabled"
 	}
 	a.store.AddPluginLog(billing.PluginLogInfo, "Administrator %s %d API key(s)", state, len(body.Scopes))
-	if body.Disabled {
-		return JSONResponse(http.StatusOK, struct{}{})
-	}
-	return JSONResponse(http.StatusOK, map[string]any{"restore": restore})
+	return JSONResponse(http.StatusOK, struct{}{})
 }
 
 // The UI deletes the keys from CLIProxyAPI first; this records the removal without waiting for the next sync.

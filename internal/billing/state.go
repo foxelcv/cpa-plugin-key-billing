@@ -50,11 +50,7 @@ func NormalizeVisitorHistory(mode string) string {
 	}
 }
 
-// KeyState is identified by caller scope. Plaintext keys are never stored, with one
-// exception: RestoreSecret holds a key the administrator disabled through the panel,
-// which removed it from CLIProxyAPI's api-keys, so that re-enabling can write it back.
-// It is cleared as soon as a key-list sync sees the key in CLIProxyAPI again, is never
-// serialized into views or logs, and is only returned by the enable endpoint.
+// KeyState is identified by caller scope; plaintext keys are never stored.
 type KeyState struct {
 	Preview string `json:"preview,omitempty"`
 	Label   string `json:"label,omitempty"`
@@ -65,11 +61,8 @@ type KeyState struct {
 	CreatedAt      time.Time `json:"created_at,omitzero"`
 	VisitorHistory string    `json:"visitor_history,omitempty"`
 	// Disabled keys are refused before routing and cannot sign in to the visitor page.
-	Disabled      bool   `json:"disabled,omitempty"`
-	RestoreSecret string `json:"-"`
-	// RestoreGroups are the key's api-key-credential-groups, which CLIProxyAPI prunes
-	// together with the key; they are written back with it.
-	RestoreGroups []string `json:"-"`
+	// The panel also flips CLIProxyAPI's access.disabled-api-keys, so the key stays configured.
+	Disabled bool `json:"disabled,omitempty"`
 	// GuardTier/GuardProfile are synced into moderation.trust_policy.callers;
 	// GuardSynced is the "tier|profile" value CLIProxyAPI last confirmed.
 	GuardTier        string        `json:"guard_tier,omitempty"`

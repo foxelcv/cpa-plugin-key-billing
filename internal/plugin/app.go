@@ -29,6 +29,7 @@ type App struct {
 	pending               map[string]pendingRouteLog
 	pendingSequence       uint64
 	guardSync             guardSyncStatus
+	disabledHost          disabledHostStatus
 }
 
 func (a *App) SetHostCaller(caller HostCaller) {

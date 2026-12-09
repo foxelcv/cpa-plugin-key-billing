@@ -2,12 +2,19 @@
 // moderation.trust_policy.callers. The plugin plans the list (its own block first, every other rule kept
 // verbatim); this page performs the write through the management API with If-Match, because CLIProxyAPI
 // validates and saves the whole configuration atomically: a rejected write leaves the previous version.
-const GUARD_TIERS = ["", "trusted", "normal", "probation"];
+// "" is automatic: CLIProxyAPI alone puts new or recently struck keys on probation, so the plugin never sends
+// probation and an ordinary key carries no tier (an explicit normal would switch automatic probation off).
+const GUARD_TIERS = ["", "trusted", "normal"];
 const GUARD_BUILTIN_PROFILES = ["light", "standard", "strict"];
 const GUARD_SYNC_TTL_MS = 60000;
 const GUARD_RETRY_MS = [15000, 60000, 300000];
 const GUARD_CALLERS_PATH = "/v8/management/config/moderation/trust_policy/callers";
-const guardSyncState = { running: false, loadedAt: 0, failures: 0, timer: 0, status: null, profiles: [] };
+const guardSyncState = { running: false, loadedAt: 0, failures: 0, timer: 0, status: null, profiles: [], strictProfile: "strict" };
+
+function guardProfileText(value) {
+  if (!value) return m("ui.guard_default");
+  return value === guardSyncState.strictProfile ? m("ui.guard_profile_strict_review") : value;
+}
 
 function guardProfileOptions(current) {
   const names = new Set([...GUARD_BUILTIN_PROFILES, ...guardSyncState.profiles]);
@@ -28,6 +35,8 @@ async function probeGuardHost() {
   }
   const section = moderation.payload || {};
   guardSyncState.profiles = Object.keys(section.review_profiles || {});
+  // "Strict review" is the profile CLIProxyAPI escalates probation callers to.
+  guardSyncState.strictProfile = section.escalation?.on_probation || "strict";
   return { host: { guard_routes: true, moderation: true }, callers: section.trust_policy?.callers || [], etag: moderation.etag };
 }
 
@@ -95,6 +104,7 @@ function renderKeyGuard(view, disabled) {
     "ui-select",
     {
       "aria-label": m("ui.guard_tier_for_value", { v0: name }),
+      "data-tip": tier ? null : m("ui.guard_tier_auto_tip"),
       disabled,
       onchange: (event) =>
         guard(async () => {
@@ -103,9 +113,7 @@ function renderKeyGuard(view, disabled) {
           await saveKeyGuard(view, value, profile);
         })
     },
-    GUARD_TIERS.map((value) =>
-      el("option", { value, selected: value === tier, text: value ? m("ui.guard_tier_" + value) : m("ui.guard_default") })
-    )
+    GUARD_TIERS.map((value) => el("option", { value, selected: value === tier, text: m("ui.guard_tier_" + (value || "auto")) }))
   );
   const profileSelect = el(
     "ui-select",
@@ -119,7 +127,7 @@ function renderKeyGuard(view, disabled) {
           await saveKeyGuard(view, tier, value);
         })
     },
-    guardProfileOptions(profile).map((value) => el("option", { value, selected: value === profile, text: value || m("ui.guard_default") }))
+    guardProfileOptions(profile).map((value) => el("option", { value, selected: value === profile, text: guardProfileText(value) }))
   );
   const status = guardSyncState.status;
   const pending =

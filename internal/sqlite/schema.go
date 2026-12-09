@@ -96,8 +96,6 @@ CREATE TABLE api_keys (
 	guard_tier            TEXT    NOT NULL DEFAULT '',
 	guard_profile         TEXT    NOT NULL DEFAULT '',
 	guard_synced          TEXT    NOT NULL DEFAULT '',
-	restore_secret        TEXT    NOT NULL DEFAULT '',
-	restore_groups_json   TEXT    NOT NULL DEFAULT '[]',
 	plan_id               TEXT    NOT NULL DEFAULT '',
 	concurrency_limit     INTEGER NOT NULL DEFAULT 0,
 	cycles_json           TEXT    NOT NULL DEFAULT '{}',

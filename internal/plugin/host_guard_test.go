@@ -1,10 +1,12 @@
 package plugin
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math/rand"
 	"net/http"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -88,6 +90,8 @@ func TestGuardSettingsValidateAndMarkPending(t *testing.T) {
 	scope := billing.CallerScope(guardKeyA)
 	for _, bad := range []map[string]any{
 		{"scopes": []string{scope}, "tier": "god"},
+		// Probation is decided by CLIProxyAPI alone (DR-13, 2026-12-08); the plugin never sends it.
+		{"scopes": []string{scope}, "tier": "probation"},
 		{"scopes": []string{scope}, "profile": "has space"},
 		{"scopes": []string{scope}, "profile": strings.Repeat("p", 65)},
 		{"scopes": []string{"no-such-scope"}, "tier": "trusted"},
@@ -119,7 +123,7 @@ func rule(t *testing.T, raw json.RawMessage) map[string]any {
 // every earlier plugin rule wherever it sits, and hand-written rules stay verbatim.
 func TestGuardPlanReplacesOnlyThePluginBlock(t *testing.T) {
 	app := guardApp(t)
-	setGuard(t, app, guardKeyB, "probation", "")
+	setGuard(t, app, guardKeyB, "", "strict")
 	setGuard(t, app, guardKeyA, "trusted", "light")
 	hand1 := json.RawMessage(`{"match":{"credential_group":"internal"},"tier":"trusted","profile":"light"}`)
 	hand2 := json.RawMessage(`{"match":{"scope":"deadbeef"},"tier":"normal","note_by_ops":"keep me","future":{"x":1}}`)
@@ -141,8 +145,8 @@ func TestGuardPlanReplacesOnlyThePluginBlock(t *testing.T) {
 			t.Fatalf("plugin rule %d: %v", i, r)
 		}
 		if r["match"].(map[string]any)["scope"] == billing.CallerScope(guardKeyB) {
-			if r["tier"] != "probation" || r["profile"] != nil {
-				t.Fatalf("tier-only rule must omit profile: %v", r)
+			if _, hasTier := r["tier"]; hasTier || r["profile"] != "strict" {
+				t.Fatalf("strict review on an automatic tier must omit tier: %v", r)
 			}
 		}
 	}
@@ -193,7 +197,7 @@ func TestPropertyGuardMergeNeverTouchesHandWrittenRules(t *testing.T) {
 				r = json.RawMessage(fmt.Sprintf(`{"match":{"keys":["k%d"]},"tier":"trusted","source":"someone-else"}`, i))
 				hand = append(hand, r)
 			default:
-				r = json.RawMessage(fmt.Sprintf(`{"match":{"scope":"s%d"},"tier":"probation","x-extra":[%d]}`, i, i))
+				r = json.RawMessage(fmt.Sprintf(`{"match":{"scope":"s%d"},"tier":"normal","x-extra":[%d]}`, i, i))
 				hand = append(hand, r)
 			}
 			host = append(host, r)
@@ -293,12 +297,12 @@ func TestGuardResultTracksSyncState(t *testing.T) {
 func TestGuardRulesSkipDeletedButKeepDisabledKeys(t *testing.T) {
 	app := guardApp(t)
 	setGuard(t, app, guardKeyA, "trusted", "")
-	setGuard(t, app, guardKeyB, "probation", "")
-	if code, out := mgmt(t, app, http.MethodPost, routeKeysDisabled, map[string]any{"scopes": []string{billing.CallerScope(guardKeyB)}, "disabled": true, "keys": []string{guardKeyB}}); code != http.StatusOK {
+	setGuard(t, app, guardKeyB, "", "strict")
+	if code, out := mgmt(t, app, http.MethodPost, routeKeysDisabled, map[string]any{"scopes": []string{billing.CallerScope(guardKeyB)}, "disabled": true}); code != http.StatusOK {
 		t.Fatalf("disable: %d %v", code, out)
 	}
-	// The page removed B (disabled) and A (deleted by an operator) from CPA.
-	if _, err := app.store.SyncKeys([]string{guardKeyC}, false); err != nil {
+	// B stays in CPA (disabled in place); A was deleted by an operator.
+	if _, err := app.store.SyncKeys([]string{guardKeyB, guardKeyC}, false); err != nil {
 		t.Fatal(err)
 	}
 	p := plan(t, app, supportedHost(nil))
@@ -307,10 +311,42 @@ func TestGuardRulesSkipDeletedButKeepDisabledKeys(t *testing.T) {
 	}
 }
 
-// 10c.2 / 10c.5: disabling stores the plaintext in the plugin's own state so the page
-// can remove the key from CPA; enabling hands it back; a sync that sees the key in CPA
-// again forgets it. Billing state survives and nothing leaks.
-func TestDisabledKeyPlaintextRoundTrip(t *testing.T) {
+// Ordinary keys contribute no rule: an empty tier means "automatic", so CLIProxyAPI
+// can still put a new or recently struck key on probation. Only an explicit choice
+// writes trusted / normal (design.md: tier normal pins the caller to normal).
+func TestGuardDefaultTierIsAutomatic(t *testing.T) {
+	app := guardApp(t)
+	if p := plan(t, app, supportedHost(nil)); len(p.Callers) != 0 {
+		t.Fatalf("keys without settings must not produce rules: %s", p.Callers)
+	}
+	setGuard(t, app, guardKeyA, "", "light")
+	setGuard(t, app, guardKeyB, "normal", "")
+	p := plan(t, app, supportedHost(nil))
+	for _, raw := range p.Callers {
+		r := rule(t, raw)
+		switch r["match"].(map[string]any)["scope"] {
+		case billing.CallerScope(guardKeyA):
+			if _, hasTier := r["tier"]; hasTier {
+				t.Fatalf("profile-only choice wrote a tier: %v", r)
+			}
+		case billing.CallerScope(guardKeyB):
+			if r["tier"] != "normal" {
+				t.Fatalf("explicit normal lost: %v", r)
+			}
+		}
+		if r["tier"] == "probation" {
+			t.Fatalf("plugin sent tier probation: %v", r)
+		}
+	}
+	if len(p.Callers) != 2 {
+		t.Fatalf("callers: %s", p.Callers)
+	}
+}
+
+// 10c.2 / 10c.5 (DR-13, 2026-12-08): disabling flips the plugin's flag and the page flips
+// access.disabled-api-keys in CPA; the key stays configured, the plugin never receives
+// or stores its plaintext, and billing state survives a disable/restart/enable cycle.
+func TestDisableKeepsKeyAndBillingWithoutPlaintext(t *testing.T) {
 	app, statePath := newAppWithPriceAndState(t, true)
 	if _, err := app.store.SyncKeys([]string{guardKeyA, guardKeyB}, false); err != nil {
 		t.Fatal(err)
@@ -319,50 +355,57 @@ func TestDisabledKeyPlaintextRoundTrip(t *testing.T) {
 	billOneRequest(t, app, guardKeyA, 1000)
 	before := keyRowByScope(t, app, scope)
 
-	if code, _ := mgmt(t, app, http.MethodPost, routeKeysDisabled, map[string]any{"scopes": []string{scope}, "disabled": true, "keys": []string{guardKeyB}}); code != http.StatusBadRequest {
-		t.Fatalf("a plaintext that does not hash to the scope must be refused, got %d", code)
-	}
-	if code, out := mgmt(t, app, http.MethodPost, routeKeysDisabled, map[string]any{"scopes": []string{scope}, "disabled": true, "keys": []string{guardKeyA}, "groups": map[string][]string{scope: {"main", "side"}}}); code != http.StatusOK {
-		t.Fatalf("disable: %d %v", code, out)
-	}
-	// The page then deletes it from CPA; the next key sync no longer lists it.
-	if _, err := app.store.SyncKeys([]string{guardKeyB}, false); err != nil {
-		t.Fatal(err)
-	}
-	_, keysView := mgmt(t, app, http.MethodGet, routeKeys, nil)
-	logs, _ := app.store.PluginLogsPage(billing.PluginLogQuery{Limit: 500})
-	for name, blob := range map[string][]byte{"keys view": mustMarshal(t, keysView), "plugin logs": mustMarshal(t, logs)} {
-		if strings.Contains(string(blob), guardKeyA) {
-			t.Fatalf("%s contains the plaintext key", name)
+	for _, body := range []map[string]any{
+		{"scopes": []string{scope}, "disabled": true, "keys": []string{guardKeyA}},
+		{"scopes": []string{scope}, "disabled": true, "groups": map[string][]string{scope: {"main"}}},
+	} {
+		if code, _ := mgmt(t, app, http.MethodPost, routeKeysDisabled, body); code != http.StatusBadRequest {
+			t.Fatalf("plaintext-carrying body accepted: %d", code)
 		}
 	}
+	if code, out := mgmt(t, app, http.MethodPost, routeKeysDisabled, map[string]any{"scopes": []string{scope}, "disabled": true}); code != http.StatusOK {
+		t.Fatalf("disable: %d %v", code, out)
+	} else if _, has := out["restore"]; has {
+		t.Fatalf("disable returned a restore payload: %v", out)
+	}
+	// The key stays in CPA's api-keys, so a key sync keeps listing it.
+	if _, err := app.store.SyncKeys([]string{guardKeyA, guardKeyB}, false); err != nil {
+		t.Fatal(err)
+	}
+	disabled := keyRowByScope(t, app, scope)
+	if disabled["disabled"] != true || disabled["in_config"] != true || disabled["deleted_at"] != nil {
+		t.Fatalf("disabled key row: %v", disabled)
+	}
+	if _, has := disabled["parked"]; has {
+		t.Fatalf("parked state must be gone: %v", disabled)
+	}
 
-	// Restart: the plaintext survives in the plugin's state file.
 	app.Shutdown()
-	app2 := newTestApp(t)
-	t.Cleanup(app2.Shutdown)
-	raw, err := app2.HandleMethod(MethodPluginRegister, mustMarshal(t, LifecycleRequest{ConfigYAML: []byte("enabled: true\nstate_file: \"" + statePath + "\"\n")}))
+	raw, err := os.ReadFile(statePath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	decodeResult(t, raw, nil)
+	if bytes.Contains(raw, []byte(guardKeyA)) {
+		t.Fatal("state database contains the plaintext key")
+	}
+	app2 := newTestApp(t)
+	t.Cleanup(app2.Shutdown)
+	rawReg, err := app2.HandleMethod(MethodPluginRegister, mustMarshal(t, LifecycleRequest{ConfigYAML: []byte("enabled: true\nstate_file: \"" + statePath + "\"\n")}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decodeResult(t, rawReg, nil)
 
 	code, out := mgmt(t, app2, http.MethodPost, routeKeysDisabled, map[string]any{"scopes": []string{scope}, "disabled": false})
 	if code != http.StatusOK {
 		t.Fatalf("enable: %d %v", code, out)
 	}
-	restore, _ := out["restore"].([]any)
-	if len(restore) != 1 || restore[0].(map[string]any)["key"] != guardKeyA || restore[0].(map[string]any)["scope"] != scope ||
-		fmt.Sprint(restore[0].(map[string]any)["groups"]) != "[main side]" {
-		t.Fatalf("restore payload: %v", out)
-	}
-	// The page writes it back into CPA api-keys and syncs.
-	if _, err := app2.store.SyncKeys([]string{guardKeyA, guardKeyB}, false); err != nil {
-		t.Fatal(err)
+	if _, has := out["restore"]; has {
+		t.Fatalf("enable returned a restore payload: %v", out)
 	}
 	after := keyRowByScope(t, app2, scope)
 	if after["disabled"] != false || after["in_config"] != true {
-		t.Fatalf("not restored: %v", after)
+		t.Fatalf("not enabled: %v", after)
 	}
 	for _, field := range []string{"plan_id", "concurrency_limit", "route_bindings", "created_at"} {
 		if fmt.Sprint(after[field]) != fmt.Sprint(before[field]) {
@@ -372,21 +415,39 @@ func TestDisabledKeyPlaintextRoundTrip(t *testing.T) {
 	if entries := requestEventEntries(t, app2); len(entries) == 0 {
 		t.Fatal("usage history lost across disable/enable")
 	}
-	// Once back in CPA the plugin forgets the plaintext.
-	_, out = mgmt(t, app2, http.MethodPost, routeKeysDisabled, map[string]any{"scopes": []string{scope}, "disabled": false})
-	if r, _ := out["restore"].([]any); len(r) != 0 {
-		t.Fatalf("plaintext kept after restore: %v", out)
+	_, keysView := mgmt(t, app2, http.MethodGet, routeKeys, nil)
+	logs, _ := app2.store.PluginLogsPage(billing.PluginLogQuery{Limit: 500})
+	for name, blob := range map[string][]byte{"keys view": mustMarshal(t, keysView), "plugin logs": mustMarshal(t, logs)} {
+		if strings.Contains(string(blob), guardKeyA) {
+			t.Fatalf("%s contains the plaintext key", name)
+		}
 	}
 }
 
-func TestDisableWithoutPlaintextStillWorksButCannotRestore(t *testing.T) {
+// The page reports how CPA took the disabled flag. A CPA too old to know
+// access.disabled-api-keys is skipped with one warning (the plugin still refuses the key).
+func TestDisabledHostResultWarnsOnceWhenHostTooOld(t *testing.T) {
 	app := guardApp(t)
-	scope := billing.CallerScope(guardKeyC)
-	if code, _ := mgmt(t, app, http.MethodPost, routeKeysDisabled, map[string]any{"scopes": []string{scope}, "disabled": true}); code != http.StatusOK {
-		t.Fatal(code)
+	scope := billing.CallerScope(guardKeyA)
+	for i := 0; i < 3; i++ {
+		code, out := mgmt(t, app, http.MethodPost, routeKeysDisabledHost, map[string]any{"scopes": []string{scope}, "disabled": true, "ok": false, "unsupported": true})
+		if code != http.StatusOK || out["warning"] == nil || out["warning"] == "" {
+			t.Fatalf("unsupported host result: %d %v", code, out)
+		}
 	}
-	_, out := mgmt(t, app, http.MethodPost, routeKeysDisabled, map[string]any{"scopes": []string{scope}, "disabled": false})
-	if r, _ := out["restore"].([]any); len(r) != 0 {
-		t.Fatalf("nothing was saved, nothing to restore: %v", out)
+	code, out := mgmt(t, app, http.MethodPost, routeKeysDisabledHost, map[string]any{"scopes": []string{scope}, "disabled": true, "ok": false, "error": "write_failed"})
+	if code != http.StatusOK || out["warning"] != nil {
+		t.Fatalf("failed host result: %d %v", code, out)
+	}
+	if code, _ := mgmt(t, app, http.MethodPost, routeKeysDisabledHost, map[string]any{"scopes": []string{scope}, "disabled": true, "ok": true, "key": guardKeyA}); code != http.StatusBadRequest {
+		t.Fatalf("host result must not accept plaintext: %d", code)
+	}
+	logs, _ := app.store.PluginLogsPage(billing.PluginLogQuery{Limit: 500})
+	blob := string(mustMarshal(t, logs))
+	if n := strings.Count(blob, "cannot disable API keys in place"); n != 1 {
+		t.Fatalf("unsupported warning logged %d times, want once: %s", n, blob)
+	}
+	if !strings.Contains(blob, "write_failed") {
+		t.Fatalf("host failure not logged: %s", blob)
 	}
 }

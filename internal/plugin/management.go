@@ -100,6 +100,7 @@ var managementEndpoints = []managementEndpoint{
 	{http.MethodPost, routeKeysConcurrency, "Set API key concurrency limit", (*App).setKeyConcurrency},
 	{http.MethodPost, routeKeysVisitorHistory, "Set API key visitor history visibility", (*App).setKeyVisitorHistory},
 	{http.MethodPost, routeKeysDisabled, "Enable or disable API keys", (*App).setKeyDisabled},
+	{http.MethodPost, routeKeysDisabledHost, "Record the outcome of an API key disable write to CLIProxyAPI", (*App).recordDisabledHost},
 	{http.MethodPost, routeKeysGuard, "Set API key moderation trust tier and review profile", (*App).setKeyGuard},
 	{http.MethodPost, routeKeysGuardPlan, "Plan the CLIProxyAPI moderation caller rules for API keys", (*App).planGuardSync},
 	{http.MethodPost, routeKeysGuardResult, "Record the outcome of a moderation caller rule sync", (*App).recordGuardSync},

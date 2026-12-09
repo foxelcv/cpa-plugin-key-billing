@@ -646,16 +646,8 @@
       "%s"
     ]
   },
-  "Trust tier must be trusted, normal, probation or empty": {
-    "key": "backend.trust_tier_must_be_trusted_normal_probation_or_empty",
-    "formats": []
-  },
   "Review profile must be 1 to 64 letters, digits, hyphens or underscores": {
     "key": "backend.review_profile_must_be_1_to_64_letters_digits_hyphens_or_underscores",
-    "formats": []
-  },
-  "The API key does not match the selected key": {
-    "key": "backend.the_api_key_does_not_match_the_selected_key",
     "formats": []
   },
   "Host caller rule %d is not an object": {
@@ -688,18 +680,26 @@
     "key": "backend.too_many_host_caller_rules",
     "formats": []
   },
-  "API key values are only accepted when disabling": {
-    "key": "backend.api_key_values_are_only_accepted_when_disabling",
+  "Trust tier must be trusted, normal or empty (automatic)": {
+    "key": "backend.trust_tier_must_be_trusted_normal_or_empty_automatic",
     "formats": []
   },
-  "An API key can keep at most %d credential groups": {
-    "key": "backend.an_api_key_can_keep_at_most_value_credential_groups",
+  "This CLIProxyAPI version cannot disable API keys in place; disabled keys are refused by this plugin only and its configuration was not changed": {
+    "key": "backend.this_cliproxyapi_version_cannot_disable_api_keys_in_place",
+    "formats": []
+  },
+  "Failed to disable %d API key(s) in CLIProxyAPI: %s": {
+    "key": "backend.failed_to_disable_value_api_keys_in_cliproxyapi_value",
     "formats": [
-      "%d"
+      "%d",
+      "%s"
     ]
   },
-  "Credential group names must be single-line and at most 128 bytes": {
-    "key": "backend.credential_group_names_must_be_single_line_and_at_most_128_bytes",
-    "formats": []
+  "Failed to enable %d API key(s) in CLIProxyAPI: %s": {
+    "key": "backend.failed_to_enable_value_api_keys_in_cliproxyapi_value",
+    "formats": [
+      "%d",
+      "%s"
+    ]
   }
 }

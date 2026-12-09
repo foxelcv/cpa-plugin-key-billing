@@ -118,7 +118,7 @@ func TestManagementRegistrationExposesOnlyCurrentEndpoints(t *testing.T) {
 		"POST /plans", "PATCH /plans", "DELETE /plans", "POST /plans/reset",
 		"POST /routes", "PATCH /routes", "DELETE /routes", "PUT /keys/routes", "POST /keys/host-groups", "POST /keys/host-groups/sync",
 		"POST /keys/bind", "POST /keys/unbind", "POST /keys/reset",
-		"POST /keys/label", "POST /keys/concurrency", "POST /keys/visitor-history", "POST /keys/disabled", "POST /keys/sync", "POST /keys/delete",
+		"POST /keys/label", "POST /keys/concurrency", "POST /keys/visitor-history", "POST /keys/disabled", "POST /keys/disabled/host", "POST /keys/sync", "POST /keys/delete",
 		"POST /keys/guard", "POST /keys/guard/plan", "POST /keys/guard/result", "GET /keys/guard/status",
 		"POST /credentials/sync", "GET /credentials/test-model", "POST /credentials/test-model", "POST /credentials/test",
 		"GET /analysis", "GET /analysis/speed", "GET /events", "DELETE /events", "GET /events/keys", "GET /errors",

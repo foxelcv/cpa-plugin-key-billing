@@ -189,6 +189,7 @@ async function api(method, path, body, opts) {
           : m("ui.server_error_http_value", { v0: resp.status }))
     );
     error.status = resp.status;
+    error.payload = payload;
     throw error;
   }
   if (opts?.withETag) return { payload, etag: resp.headers.get("ETag") || "" };

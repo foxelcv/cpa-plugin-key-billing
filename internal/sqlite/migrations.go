@@ -839,24 +839,51 @@ func migrateQuotaWindows(tx *sql.Tx) error {
 }
 
 // Schema 34 adds the per-key moderation tier/profile synced into CLIProxyAPI's
-// moderation.trust_policy.callers, the last synced value, and the plaintext a disabled
-// key needs to be written back into CLIProxyAPI's api-keys on re-enable.
+// moderation.trust_policy.callers and the last synced value. Schema 35 drops the
+// restore_secret / restore_groups_json columns an unreleased schema 34 build used to
+// keep a disabled key's plaintext (CLIProxyAPI now disables keys in place), and turns
+// its tier "probation" into an automatic tier with the strict review profile
+// (probation is decided by CLIProxyAPI alone). Every step is idempotent.
 func migrateKeyGuard(tx *sql.Tx) error {
-	for _, column := range []string{"guard_tier", "guard_profile", "guard_synced", "restore_secret", "restore_groups_json"} {
-		var present int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('api_keys') WHERE name = ?`, column).Scan(&present); err != nil {
+	columns := map[string]bool{}
+	rows, err := tx.Query(`SELECT name FROM pragma_table_info('api_keys')`)
+	if err != nil {
+		return fmt.Errorf("Inspect api_keys table: %w", err)
+	}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
 			return fmt.Errorf("Inspect api_keys table: %w", err)
 		}
-		if present > 0 {
+		columns[name] = true
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("Inspect api_keys table: %w", err)
+	}
+	for _, column := range []string{"guard_tier", "guard_profile", "guard_synced"} {
+		if columns[column] {
 			continue
 		}
-		def := "''"
-		if column == "restore_groups_json" {
-			def = "'[]'"
-		}
-		if _, err := tx.Exec(`ALTER TABLE api_keys ADD COLUMN ` + column + ` TEXT NOT NULL DEFAULT ` + def); err != nil {
+		if _, err := tx.Exec(`ALTER TABLE api_keys ADD COLUMN ` + column + ` TEXT NOT NULL DEFAULT ''`); err != nil {
 			return fmt.Errorf("Add api_keys.%s: %w", column, err)
 		}
+	}
+	for _, column := range []string{"restore_secret", "restore_groups_json"} {
+		if !columns[column] {
+			continue
+		}
+		// Blank the values first so the plaintext does not linger in the rewritten pages.
+		if _, err := tx.Exec(`UPDATE api_keys SET ` + column + ` = ''`); err != nil {
+			return fmt.Errorf("Clear api_keys.%s: %w", column, err)
+		}
+		if _, err := tx.Exec(`ALTER TABLE api_keys DROP COLUMN ` + column); err != nil {
+			return fmt.Errorf("Drop api_keys.%s: %w", column, err)
+		}
+	}
+	if _, err := tx.Exec(`UPDATE api_keys SET guard_profile = CASE WHEN guard_profile = '' THEN 'strict' ELSE guard_profile END,
+		guard_tier = '' WHERE guard_tier = 'probation'`); err != nil {
+		return fmt.Errorf("Convert probation trust tiers: %w", err)
 	}
 	return nil
 }

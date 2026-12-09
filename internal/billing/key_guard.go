@@ -9,11 +9,13 @@ import (
 	"strings"
 )
 
-// Moderation trust tiers understood by CLIProxyAPI's moderation.trust_policy.callers.
+// Moderation trust tiers the plugin may write into CLIProxyAPI's moderation.trust_policy.callers.
+// An empty tier means automatic: CLIProxyAPI alone puts a new or recently struck key on
+// probation, so the plugin never sends "probation" and never writes "normal" by default
+// (a rule with tier normal pins the caller to normal and disables automatic probation).
 const (
-	GuardTierTrusted   = "trusted"
-	GuardTierNormal    = "normal"
-	GuardTierProbation = "probation"
+	GuardTierTrusted = "trusted"
+	GuardTierNormal  = "normal"
 
 	GuardSyncSynced  = "synced"
 	GuardSyncPending = "pending"
@@ -30,10 +32,10 @@ type GuardRule struct {
 
 func normalizeGuardTier(tier string) (string, error) {
 	switch tier = strings.ToLower(strings.TrimSpace(tier)); tier {
-	case "", GuardTierTrusted, GuardTierNormal, GuardTierProbation:
+	case "", GuardTierTrusted, GuardTierNormal:
 		return tier, nil
 	}
-	return "", invalidf("Trust tier must be trusted, normal, probation or empty")
+	return "", invalidf("Trust tier must be trusted, normal or empty (automatic)")
 }
 
 func normalizeGuardProfile(profile string) (string, error) {
@@ -150,52 +152,5 @@ func (s *Store) MarkGuardSynced(revision string) (bool, error) {
 		}
 		sort.Strings(changed)
 		return true, Changes{Keys: changed}, nil
-	})
-}
-
-const maxRestoreGroups = 32
-
-// KeyRestore is what the page needs to put a parked key back into CLIProxyAPI.
-type KeyRestore struct {
-	Scope  string   `json:"scope"`
-	Key    string   `json:"key"`
-	Groups []string `json:"groups"`
-}
-
-// SetKeyDisabledWithSecret disables or enables a key. When disabling, plaintext (optional)
-// must hash to the scope; it is kept so the page can write the key back into CLIProxyAPI
-// on re-enable. When enabling, the kept plaintext is returned (it stays stored until a
-// key-list sync sees the key in CLIProxyAPI again).
-func (s *Store) SetKeyDisabledWithSecret(scope string, disabled bool, plaintext string, groups []string) (KeyRestore, error) {
-	scope = normalizeScope(scope)
-	if scope == "" {
-		return KeyRestore{}, invalidf("API key identifier is required")
-	}
-	plaintext = strings.TrimSpace(plaintext)
-	if plaintext != "" && CallerScope(plaintext) != scope {
-		return KeyRestore{}, invalidf("The API key does not match the selected key")
-	}
-	groups = dedupe(groups)
-	if len(groups) > maxRestoreGroups {
-		return KeyRestore{}, invalidf("An API key can keep at most %d credential groups", maxRestoreGroups)
-	}
-	for _, group := range groups {
-		if len(group) > 128 || strings.ContainsAny(group, "\r\n\t") {
-			return KeyRestore{}, invalidf("Credential group names must be single-line and at most 128 bytes")
-		}
-	}
-	return editConfiguration(s, func(state *State) (KeyRestore, Changes, error) {
-		key := state.Keys[scope]
-		if key == nil {
-			return KeyRestore{}, Changes{}, notFoundf("API key %q does not exist", scope)
-		}
-		key.Disabled = disabled
-		if disabled && plaintext != "" {
-			key.RestoreSecret, key.RestoreGroups = plaintext, groups
-		}
-		if disabled || key.RestoreSecret == "" {
-			return KeyRestore{}, Changes{Keys: []string{scope}}, nil
-		}
-		return KeyRestore{Scope: scope, Key: key.RestoreSecret, Groups: append([]string(nil), key.RestoreGroups...)}, Changes{Keys: []string{scope}}, nil
 	})
 }

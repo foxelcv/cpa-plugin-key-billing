@@ -21,37 +21,66 @@ async function saveKeyDisabled(view, disabled) {
   });
 }
 
-// A disabled key leaves CLIProxyAPI's api-keys so that it is refused at authentication, before moderation.
-// The plugin keeps its plaintext and credential groups (which CLIProxyAPI prunes with the key) and hands them
-// back on enable; billing state never leaves the plugin. The next key sync makes the plugin forget the plaintext.
+// Disabling has two halves: the plugin's flag refuses the key before routing, and CLIProxyAPI's
+// access.disabled-api-keys refuses it at authentication, before moderation, while it stays configured with its
+// credential groups and billing state. Both orders fail closed: the plugin flag is set before the host write on
+// disable and cleared after it on enable. Only this page sees the plaintext (from CLIProxyAPI); the plugin never does.
 async function writeKeysDisabled(scopes, disabled) {
-  if (!disabled) {
-    const result = await writeAdmin("POST", "/keys/disabled", { scopes, disabled: false });
-    for (const entry of result.restore || []) {
-      await api("PATCH", "/v0/management/api-keys", { old: entry.key, new: entry.key });
-      if (entry.groups?.length) await api("PATCH", "/v0/management/api-key-credential-groups", { key: entry.key, groups: entry.groups });
-    }
-    if ((result.restore || []).length) await syncConfiguredKeys();
-    return result;
+  if (disabled) await writeAdmin("POST", "/keys/disabled", { scopes, disabled: true });
+  try {
+    await writeHostKeysDisabled(scopes, disabled);
+    await plugin("POST", "/keys/disabled/host", { scopes, disabled, ok: true }, { command: true });
+  } catch (error) {
+    if (error instanceof StaleRequestError || error instanceof AuthError) throw error;
+    const unsupported = hostLacksDisabledKeys(error);
+    const detail = String(error?.message || error || "").slice(0, 500);
+    await plugin(
+      "POST",
+      "/keys/disabled/host",
+      { scopes, disabled, ok: false, unsupported, error: unsupported ? "" : detail },
+      { command: true }
+    ).catch(() => {});
+    if (unsupported) notify(m("backend.this_cliproxyapi_version_cannot_disable_api_keys_in_place"), "warning");
+    else if (disabled) notify(m("ui.api_key_host_disable_failed_value", { v0: detail }), "warning");
+    else throw new UIError(m("ui.api_key_host_enable_failed_value", { v0: detail }));
   }
-  const byScope = await hostKeyGroups();
-  const keys = [];
-  const groups = {};
-  for (const scope of scopes) {
-    const entry = byScope.get(scope);
-    if (!entry) continue;
-    keys.push(entry.key);
-    if (entry.groups.length) groups[scope] = entry.groups;
-  }
-  const result = await writeAdmin("POST", "/keys/disabled", { scopes, disabled: true, keys, groups });
-  for (const key of keys) await api("DELETE", "/v0/management/api-keys?value=" + encodeURIComponent(key), null);
-  if (keys.length) await syncConfiguredKeys();
-  return result;
+  if (!disabled) await writeAdmin("POST", "/keys/disabled", { scopes, disabled: false });
 }
 
-async function syncConfiguredKeys() {
-  await plugin("POST", "/keys/sync", { keys: await fetchConfiguredAPIKeys(), allow_empty: true }, { command: true });
-  applyAdminView({ keys: await fetchAdminCollection("keys") }, resources.admin.models.value);
+const HOST_ACCESS_PATH = "/v8/management/config/access";
+const HOST_DISABLED_KEYS_PATH = HOST_ACCESS_PATH + "/disabled-api-keys";
+
+// CLIProxyAPI builds without access.disabled-api-keys refuse the field (strict v8 validation) and save nothing.
+function hostLacksDisabledKeys(error) {
+  if (error?.status === 404) return true;
+  const detail = String(error?.payload?.message || "");
+  return error?.status === 400 && error?.payload?.error === "invalid_config" && /disabled-api-keys|field access not found/.test(detail);
+}
+
+// Adds or removes only the selected keys in access.disabled-api-keys; every other entry is kept as is.
+async function writeHostKeysDisabled(scopes, disabled) {
+  const selected = new Set(scopes);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const current = await api("GET", HOST_ACCESS_PATH, null, { withETag: true, command: true });
+    const access = current.payload || {};
+    const keys = [];
+    for (const raw of access["api-keys"] || []) {
+      const key = String(raw).trim();
+      if (key && selected.has(await callerScope(key))) keys.push(key);
+    }
+    const before = (access["disabled-api-keys"] || []).map((key) => String(key).trim()).filter(Boolean);
+    const next = disabled ? [...new Set([...before, ...keys])] : before.filter((key) => !keys.includes(key));
+    if (next.length === before.length && next.every((key, i) => key === before[i])) return;
+    const headers = current.etag ? { "If-Match": current.etag } : {};
+    try {
+      if (next.length) await api("PUT", HOST_DISABLED_KEYS_PATH, next, { headers, command: true });
+      else await api("DELETE", HOST_DISABLED_KEYS_PATH, null, { headers, command: true });
+      return;
+    } catch (error) {
+      if (error.status === 412 && attempt === 0) continue; // configuration changed underneath us: re-read once
+      throw error;
+    }
+  }
 }
 
 // CLIProxyAPI owns the keys, so they leave its configuration first (which also drops their credential
