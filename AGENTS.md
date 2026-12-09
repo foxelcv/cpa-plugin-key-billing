@@ -33,7 +33,7 @@ Source paths are relative to this repository's root:
 
 ## Architecture Invariants
 
-- Implement every plugin feature within CLIProxyAPI's existing capabilities. Do not propose or rely on CLIProxyAPI modifications as part of the plugin implementation.
+- Implement every plugin feature within CLIProxyAPI's existing capabilities by default. The plugin may use optional capabilities added to the owner's CLIProxyAPI fork (for example `access.disabled-api-keys`), but only when it detects them at runtime and degrades gracefully on upstream or older CLIProxyAPI: the feature must still work on the plugin side, warn once, and never fail requests or become open access. Core plaintext-free rules still apply.
 - `usage.handle` is the only source of provider usage, billing data, latency, and upstream failure details. Do not reconstruct usage from raw responses or request/response lifecycle hooks.
 - Use `request.intercept_before` only for admission controls such as model, quota, and concurrency enforcement. Use `request.complete` only for lifecycle bookkeeping such as releasing concurrency slots.
 - Use `response.intercept_after` only to filter model catalogs by routing rules. Return every other response unchanged without decoding its bodies. Catalog filtering is a display convenience, not access control.
