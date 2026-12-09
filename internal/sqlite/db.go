@@ -28,7 +28,15 @@ type DB struct {
 // before schema 20; nil means the headers report nothing.
 type StoredQuotaHeaders func(provider string, headers http.Header, at time.Time) *billing.QuotaReport
 
-func Open(path string, storedHeaders StoredQuotaHeaders) (*DB, error) {
+func Open(path string, storedHeaders StoredQuotaHeaders, options ...OpenOptions) (*DB, error) {
+	var option OpenOptions
+	if len(options) > 0 {
+		option = options[len(options)-1]
+	}
+	scrubMode, err := normalizeScrubMode(option.ScrubLegacyPlaintext)
+	if err != nil {
+		return nil, fmt.Errorf("Open billing database %s: %w", path, err)
+	}
 	database, err := connect(path)
 	if err != nil {
 		return nil, err
@@ -65,6 +73,9 @@ func Open(path string, storedHeaders StoredQuotaHeaders) (*DB, error) {
 			database.recordScrubWarning(err)
 		}
 	}
+	// After migration and its checkpoint, before Open returns and any other connection
+	// (reference prices) is opened on this file.
+	database.scrubLegacyPlaintext(scrubMode)
 	return database, nil
 }
 

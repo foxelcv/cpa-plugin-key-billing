@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"sync"
+	"sync/atomic"
 
 	"cpa-key-billing/internal/billing"
 	"cpa-key-billing/internal/sqlite"
@@ -30,6 +31,11 @@ type App struct {
 	pendingSequence       uint64
 	guardSync             guardSyncStatus
 	disabledHost          disabledHostStatus
+
+	// scrubLegacyPlaintext holds the scrub_legacy_plaintext setting used when the billing
+	// database is opened. It is atomic because the store opens the database from its own
+	// callback while configure holds routingMu.
+	scrubLegacyPlaintext atomic.Pointer[billing.ScrubLegacyPlaintext]
 }
 
 func (a *App) SetHostCaller(caller HostCaller) {
@@ -50,13 +56,17 @@ func newApp(store *billing.Store) *App {
 		pending:               make(map[string]pendingRouteLog),
 	}
 	if app.store == nil {
-		app.store = billing.NewStore(openRepository, app.downloadReferencePrices)
+		app.store = billing.NewStore(app.openRepository, app.downloadReferencePrices)
 	}
 	return app
 }
 
-func openRepository(path string) (billing.Repository, error) {
-	return sqlite.Open(path, quotaHeaderReport)
+func (a *App) openRepository(path string) (billing.Repository, error) {
+	var mode billing.ScrubLegacyPlaintext
+	if stored := a.scrubLegacyPlaintext.Load(); stored != nil {
+		mode = *stored
+	}
+	return sqlite.Open(path, quotaHeaderReport, sqlite.OpenOptions{ScrubLegacyPlaintext: mode})
 }
 
 // HandleMethod keeps panics from crossing the plugin's C ABI boundary.
@@ -117,6 +127,8 @@ func (a *App) configure(raw []byte) error {
 	if errDecode != nil {
 		return errDecode
 	}
+	// The store opens the database inside Configure, so publish the setting first.
+	a.scrubLegacyPlaintext.Store(&cfg.ScrubLegacyPlaintext)
 	if errConfigure := func() error {
 		a.routingMu.Lock()
 		defer a.routingMu.Unlock()
@@ -221,6 +233,15 @@ func (a *App) registration() Registration {
 					Default:     defaults.StateFile,
 					Type:        "string",
 					Description: "Billing database file path",
+				},
+				{
+					Name:    "scrub_legacy_plaintext",
+					Default: defaults.ScrubLegacyPlaintext,
+					Type:    "string",
+					Description: "once (default) or off. once rebuilds the billing database (VACUUM and WAL checkpoint) " +
+						"one time, on the first open without a completion marker, to remove legacy plaintext API keys left " +
+						"in freed space by builds before schema 35; it needs about the database size in free disk space and is " +
+						"retried on the next start if it fails. off never rebuilds.",
 				},
 			},
 		},

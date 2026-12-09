@@ -58,6 +58,7 @@ plugins:
       request_event_retention_days: 365 # History retention in days; shortening deletes older records
       mask_api_key_view_emails: false # Mask email addresses in API key account views
       allow_api_key_quota_reset: false # Let users reset accessible Codex / Claude auth file quotas using upstream resets
+      scrub_legacy_plaintext: "once" # once (default): rebuild the database once on the first open to remove legacy plaintext API keys left in freed space by builds before schema 35; off: never rebuild
       routing:
         strategy: "round-robin" # round-robin, weighted-round-robin, fill-first
         session-affinity: false # Reuse an available credential for the same session

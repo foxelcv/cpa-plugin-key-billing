@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"cpa-key-billing/internal/billing"
 )
 
 // Stage-2 review S2-D1 (2026-12-08), theme 2 P1/P2 (reviews/stage2-theme2.md).
@@ -19,11 +21,11 @@ import (
 // the WAL (c674cb9), which copies pages into the main file but does not clear
 // freed space inside them.
 //
-// KNOWN GAP (S2-D1): knownGapS2D1 is true while no physical scrub (VACUUM +
-// checkpoint(TRUNCATE) once) is implemented. The assertions that demand zero
-// residual plaintext are skipped, with the measured numbers, while it is true.
-// TODO(S2-D1): when the scrub lands, set knownGapS2D1 = false so they run.
-const knownGapS2D1 = true
+// S2-D1 is closed by the one-time physical scrub (VACUUM + checkpoint(TRUNCATE)) that
+// Open runs by default (scrub_legacy_plaintext: once). The assertions that demand zero
+// residual plaintext after Open are enforced; knownGapS2D1 stays as the switch that
+// would skip them again if the scrub were reverted.
+const knownGapS2D1 = false
 
 const (
 	// legacyMarker prefixes every dummy plaintext key in the fixtures; each key
@@ -108,10 +110,11 @@ func scanResidue(t *testing.T, path string) residue {
 	return out
 }
 
-// newCurrentSchemaFile creates an empty database at the current schema.
+// newCurrentSchemaFile creates an empty database at the current schema, as a build
+// without the one-time scrub would leave it (no completion marker).
 func newCurrentSchemaFile(t *testing.T, path string) {
 	t.Helper()
-	database, err := Open(path, nil)
+	database, err := Open(path, nil, OpenOptions{ScrubLegacyPlaintext: billing.ScrubLegacyPlaintextOff})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +312,7 @@ func TestLegacyPlaintextResidueAfterOpen(t *testing.T) {
 					return
 				}
 				if knownGapS2D1 {
-					t.Skipf("known gap S2-D1 (VACUUM scrub pending user decision): %s remain after Open", after)
+					t.Skipf("known gap S2-D1: %s remain after Open", after)
 				}
 				t.Fatalf("plaintext survives in the database file after Open: %s", after)
 			})

@@ -68,3 +68,26 @@ func TestConfigPublicBaseURL(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigScrubLegacyPlaintext(t *testing.T) {
+	if cfg := DefaultConfig(); cfg.ScrubLegacyPlaintext != ScrubLegacyPlaintextOnce {
+		t.Fatalf("default scrub_legacy_plaintext = %q, want once", cfg.ScrubLegacyPlaintext)
+	}
+	for raw, want := range map[string]ScrubLegacyPlaintext{
+		"enabled: true\n":                     ScrubLegacyPlaintextOnce,
+		"scrub_legacy_plaintext: once\n":      ScrubLegacyPlaintextOnce,
+		"scrub_legacy_plaintext: \"\"\n":      ScrubLegacyPlaintextOnce,
+		"scrub_legacy_plaintext: OFF\n":       ScrubLegacyPlaintextOff,
+		"scrub_legacy_plaintext: \" off \"\n": ScrubLegacyPlaintextOff,
+	} {
+		cfg, err := DecodeConfig([]byte(raw))
+		if err != nil || cfg.ScrubLegacyPlaintext != want {
+			t.Errorf("DecodeConfig(%q) = %q, %v; want %q", raw, cfg.ScrubLegacyPlaintext, err, want)
+		}
+	}
+	for _, raw := range []string{"scrub_legacy_plaintext: always\n", "scrub_legacy_plaintext: true\n", "scrub_legacy_plaintext: 1\n"} {
+		if _, err := DecodeConfig([]byte(raw)); err == nil {
+			t.Errorf("DecodeConfig(%q) accepted an invalid scrub_legacy_plaintext", raw)
+		}
+	}
+}
