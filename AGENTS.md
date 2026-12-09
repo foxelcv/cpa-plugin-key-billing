@@ -14,6 +14,7 @@ Source paths are relative to this repository's root:
 - **Go changes:** Run `go vet ./...` and `go test -race ./...`.
 - **Frontend changes:** Start `python3 scripts/frontend_dummy_backend.py` on a port other than the default 8765, such as `--port 18765`, and verify affected desktop and narrow-screen layouts with Ego Lite (`ego-browser`), beyond static checks. Add `--host cpamc` or `--host cpamp` to check host-specific styles inside those shells.
 - **Frontend regression scripts:** Store JavaScript scripts used with `ego-browser` for browser regression testing in a temporary directory, never in the project's `scripts/` directory.
+- **Moderation sync changes:** After changing the key trust/profile sync or the key-disable path, run `scripts/e2e_guard_joint.sh <path to the owner's CLIProxyAPI fork>` (builds the real plugin and host, drives the panel sync over the management API, and checks the request outcome with a local stub); `scripts/guard_sync.test.mjs` covers the page logic in `npm test --prefix scripts`.
 - **Billing changes:** Run `scripts/e2e_cpa_billing.sh v8.0.44` after modifying any billing behavior, including usage parsing, pricing, quota enforcement, or failure reporting. Keep this baseline aligned with the minimum supported CLIProxyAPI version in `README.md` and `README.en.md`.
 
 ## Frontend Layout
