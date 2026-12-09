@@ -846,6 +846,7 @@ func migrateQuotaWindows(tx *sql.Tx) error {
 // (probation is decided by CLIProxyAPI alone). Every step is idempotent.
 func migrateKeyGuard(tx *sql.Tx) error {
 	columns := map[string]bool{}
+	previousSecureDelete := 0
 	rows, err := tx.Query(`SELECT name FROM pragma_table_info('api_keys')`)
 	if err != nil {
 		return fmt.Errorf("Inspect api_keys table: %w", err)
@@ -869,10 +870,23 @@ func migrateKeyGuard(tx *sql.Tx) error {
 			return fmt.Errorf("Add api_keys.%s: %w", column, err)
 		}
 	}
+	plaintextColumns := []string{}
 	for _, column := range []string{"restore_secret", "restore_groups_json"} {
-		if !columns[column] {
-			continue
+		if columns[column] {
+			plaintextColumns = append(plaintextColumns, column)
 		}
+	}
+	if len(plaintextColumns) > 0 {
+		// Overwrite deleted cell content with zeros instead of leaving it in free space.
+		// secure_delete is a connection setting that a rollback does not undo, so restore it.
+		if err := tx.QueryRow(`PRAGMA secure_delete`).Scan(&previousSecureDelete); err != nil {
+			return fmt.Errorf("Read secure delete setting: %w", err)
+		}
+		if _, err := tx.Exec(`PRAGMA secure_delete = ON`); err != nil {
+			return fmt.Errorf("Enable secure delete: %w", err)
+		}
+	}
+	for _, column := range plaintextColumns {
 		// Blank the values first so the plaintext does not linger in the rewritten pages.
 		if _, err := tx.Exec(`UPDATE api_keys SET ` + column + ` = ''`); err != nil {
 			return fmt.Errorf("Clear api_keys.%s: %w", column, err)
@@ -884,6 +898,15 @@ func migrateKeyGuard(tx *sql.Tx) error {
 	if _, err := tx.Exec(`UPDATE api_keys SET guard_profile = CASE WHEN guard_profile = '' THEN 'strict' ELSE guard_profile END,
 		guard_tier = '' WHERE guard_tier = 'probation'`); err != nil {
 		return fmt.Errorf("Convert probation trust tiers: %w", err)
+	}
+	if len(plaintextColumns) > 0 && previousSecureDelete != 1 {
+		setting := "OFF"
+		if previousSecureDelete == 2 {
+			setting = "FAST"
+		}
+		if _, err := tx.Exec(`PRAGMA secure_delete = ` + setting); err != nil {
+			return fmt.Errorf("Restore secure delete setting: %w", err)
+		}
 	}
 	return nil
 }

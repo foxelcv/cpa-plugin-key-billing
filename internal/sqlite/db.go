@@ -33,8 +33,10 @@ func Open(path string, storedHeaders StoredQuotaHeaders) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
+	migrated := false
 	if err := database.transact(func(tx *sql.Tx) error {
-		if err := database.initSchema(tx, storedHeaders); err != nil {
+		var err error
+		if migrated, err = database.initSchema(tx, storedHeaders); err != nil {
 			return err
 		}
 		for _, table := range slices.Sorted(maps.Keys(indexes)) {
@@ -47,8 +49,27 @@ func Open(path string, storedHeaders StoredQuotaHeaders) (*DB, error) {
 		_ = database.Close()
 		return nil, err
 	}
+	leftoverWAL := false
+	if info, err := os.Stat(path + "-wal"); err == nil {
+		leftoverWAL = info.Size() > walHeaderSize
+	} else if !os.IsNotExist(err) {
+		database.recordScrubWarning(fmt.Errorf("Inspect billing database %s WAL: %w", path, err))
+	}
+	if migrated || leftoverWAL {
+		// In WAL mode the migrated pages are written to the -wal file, so the main database
+		// file still holds the pre-migration pages, including plaintext that schema 35
+		// scrubs, until a checkpoint. A WAL left behind by an earlier run that did not close
+		// cleanly can carry the same stale pages even when this open migrates nothing.
+		// Checkpoint now, before any other connection exists.
+		if err := database.checkpointTruncate(); err != nil {
+			database.recordScrubWarning(err)
+		}
+	}
 	return database, nil
 }
+
+// walHeaderSize is the size of the SQLite WAL header; a larger -wal file holds frames.
+const walHeaderSize = 32
 
 func connect(path string) (*DB, error) {
 	dir := filepath.Dir(path)
@@ -70,37 +91,40 @@ func connect(path string) (*DB, error) {
 	return &DB{db: handle, path: path}, nil
 }
 
-func (d *DB) initSchema(tx *sql.Tx, storedHeaders StoredQuotaHeaders) error {
+// initSchema brings the database to schemaVersion. migrated reports whether an existing
+// database was upgraded; a fresh database is created at schemaVersion directly.
+func (d *DB) initSchema(tx *sql.Tx, storedHeaders StoredQuotaHeaders) (migrated bool, err error) {
 	var version int
 	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
-		return fmt.Errorf("Read billing database %s: %w", d.path, err)
+		return false, fmt.Errorf("Read billing database %s: %w", d.path, err)
 	}
 	switch version {
 	case 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34:
 		if err := migrateSchema(tx, version, storedHeaders); err != nil {
-			return err
+			return false, err
 		}
+		migrated = true
 	case schemaVersion:
-		return nil
+		return false, nil
 	case 0:
 		var existingTables int
 		if err := tx.QueryRow(`SELECT count(*) FROM sqlite_master
 			WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`).Scan(&existingTables); err != nil {
-			return fmt.Errorf("Check billing database %s: %w", d.path, err)
+			return false, fmt.Errorf("Check billing database %s: %w", d.path, err)
 		}
 		if existingTables != 0 {
-			return fmt.Errorf("Billing database %s uses an unsupported format; select another data file with state_file", d.path)
+			return false, fmt.Errorf("Billing database %s uses an unsupported format; select another data file with state_file", d.path)
 		}
 		if _, err := tx.Exec(schema); err != nil {
-			return fmt.Errorf("Initialize billing database %s: %w", d.path, err)
+			return false, fmt.Errorf("Initialize billing database %s: %w", d.path, err)
 		}
 	default:
-		return fmt.Errorf("Billing database %s uses an unsupported format; select another data file with state_file", d.path)
+		return false, fmt.Errorf("Billing database %s uses an unsupported format; select another data file with state_file", d.path)
 	}
 	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
-		return fmt.Errorf("Set billing database %s format version: %w", d.path, err)
+		return false, fmt.Errorf("Set billing database %s format version: %w", d.path, err)
 	}
-	return nil
+	return migrated, nil
 }
 
 func syncTableIndexes(tx *sql.Tx, table string, definitions []index) error {
@@ -210,4 +234,29 @@ func priceOrNil(value sql.NullFloat64) *float64 {
 		return nil
 	}
 	return &value.Float64
+}
+
+// checkpointTruncate copies every committed WAL frame back into the main database file
+// and truncates the -wal file to zero bytes. It must run outside a transaction.
+func (d *DB) checkpointTruncate() error {
+	var busy, logFrames, checkpointed int
+	if err := d.db.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed); err != nil {
+		return fmt.Errorf("Checkpoint billing database %s WAL: %w", d.path, err)
+	}
+	if busy != 0 || checkpointed < logFrames {
+		return fmt.Errorf("Checkpoint billing database %s WAL incomplete: busy=%d log=%d checkpointed=%d", d.path, busy, logFrames, checkpointed)
+	}
+	return nil
+}
+
+// recordScrubWarning reports a failed post-migration checkpoint in the plugin log. The
+// migration itself is committed, so startup continues; the next checkpoint (for example
+// when the last connection closes) removes the stale pages from the main file.
+func (d *DB) recordScrubWarning(cause error) {
+	now := time.Now()
+	entry := billing.PluginLog{At: now, Level: billing.PluginLogError, Message: fmt.Sprintf(
+		"Could not checkpoint the billing database after a schema migration; pages from before the migration may remain in the main database file until the next checkpoint: %v", cause)}
+	if err := d.AppendPluginLog(entry, now.Add(-billing.PluginLogRetention)); err != nil {
+		fmt.Fprintf(os.Stderr, "cpa-key-billing: %s (plugin log write failed: %v)\n", entry.Message, err)
+	}
 }

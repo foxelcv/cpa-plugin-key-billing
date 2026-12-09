@@ -2,8 +2,10 @@ package sqlite
 
 import (
 	"bytes"
+	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -171,5 +173,188 @@ func TestKeyGuardFieldsRoundTrip(t *testing.T) {
 	k := snap.State.Keys["s1"]
 	if k == nil || k.GuardTier != "trusted" || k.GuardProfile != "light" || k.GuardSynced != "trusted|light" || !k.Disabled {
 		t.Fatalf("round trip: %+v", k)
+	}
+}
+
+// The schema 35 migration blanks and drops restore_secret / restore_groups_json, but in
+// WAL mode the rewritten pages land in the -wal file, so the main database file keeps
+// the old pages holding the plaintext until a checkpoint. The plugin process keeps its
+// connection open, so the scrub must be checkpointed before Open returns.
+func TestMigrateKeyGuardScrubsPlaintextFromDiskWhileOpen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	database := openDatabase(t, path)
+	const plaintext = "sk-dummy-plaintext-open-0001"
+	if _, err := database.db.Exec(`
+		ALTER TABLE api_keys ADD COLUMN restore_secret TEXT NOT NULL DEFAULT '';
+		ALTER TABLE api_keys ADD COLUMN restore_groups_json TEXT NOT NULL DEFAULT '[]';
+		INSERT INTO api_keys(scope, preview, disabled, restore_secret, restore_groups_json)
+			VALUES('s1', 'sk-dum…0001', 1, '` + plaintext + `', '["` + plaintext + `"]');
+		PRAGMA user_version=34;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !fileContains(t, path, plaintext) {
+		t.Fatal("precondition: the schema 34 fixture must hold the plaintext on disk")
+	}
+	database = openDatabase(t, path)
+	for _, name := range []string{path, path + "-wal", path + "-journal"} {
+		raw, err := os.ReadFile(name)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(raw, []byte(plaintext)) {
+			t.Errorf("plaintext key still present in %s while the connection is open after migration", filepath.Base(name))
+		}
+	}
+	var version int
+	if err := database.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != schemaVersion {
+		t.Fatalf("version=%d err=%v want %d", version, err, schemaVersion)
+	}
+	if columns := apiKeyColumns(t, database); columns["restore_secret"] || columns["restore_groups_json"] {
+		t.Fatalf("plaintext columns survived the migration: %v", columns)
+	}
+}
+
+// snapshotDatabaseFiles copies the database and its WAL/SHM while connections are open,
+// which reproduces the on-disk state left by a process that crashed.
+func snapshotDatabaseFiles(t *testing.T, path, target string) {
+	t.Helper()
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		raw, err := os.ReadFile(path + suffix)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target+suffix, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A previous build that migrated to schema 35 without checkpointing and then crashed
+// leaves the stale pages in the main file plus the new pages in the -wal file. Opening
+// that database migrates nothing, so the leftover WAL alone must trigger the checkpoint.
+func TestOpenCheckpointsLeftoverWALOfAlreadyMigratedDatabase(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.db")
+	database := openDatabase(t, path)
+	const plaintext = "sk-dummy-plaintext-crash-0001"
+	if _, err := database.db.Exec(`
+		ALTER TABLE api_keys ADD COLUMN restore_secret TEXT NOT NULL DEFAULT '';
+		INSERT INTO api_keys(scope, preview, disabled, restore_secret)
+			VALUES('s1', 'sk-dum…0001', 1, '` + plaintext + `');
+		PRAGMA user_version=34;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Keep one connection open so closing the migrating connection does not checkpoint.
+	keeper, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer keeper.Close()
+	var one int
+	if err := keeper.QueryRow("SELECT 1").Scan(&one); err != nil {
+		t.Fatal(err)
+	}
+	previousBuild, err := connect(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := previousBuild.transact(func(tx *sql.Tx) error {
+		_, err := previousBuild.initSchema(tx, nil)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	crashed := filepath.Join(dir, "crashed.db")
+	snapshotDatabaseFiles(t, path, crashed)
+	if err := previousBuild.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !fileContains(t, crashed, plaintext) {
+		t.Fatal("precondition: the crash snapshot must still hold the plaintext on disk")
+	}
+	reopened := openDatabase(t, crashed)
+	var version int
+	if err := reopened.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != schemaVersion {
+		t.Fatalf("version=%d err=%v want %d", version, err, schemaVersion)
+	}
+	for _, name := range []string{crashed, crashed + "-wal"} {
+		raw, err := os.ReadFile(name)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(raw, []byte(plaintext)) {
+			t.Errorf("plaintext key still present in %s after reopening the crash snapshot", filepath.Base(name))
+		}
+	}
+}
+
+// A checkpoint blocked by another connection must not stop the plugin from starting;
+// it is reported in the plugin log without any key material.
+func TestOpenContinuesWhenPostMigrationCheckpointIsBusy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	database := openDatabase(t, path)
+	const plaintext = "sk-dummy-plaintext-busy-0001"
+	if _, err := database.db.Exec(`
+		ALTER TABLE api_keys ADD COLUMN restore_secret TEXT NOT NULL DEFAULT '';
+		INSERT INTO api_keys(scope, preview, disabled, restore_secret)
+			VALUES('s1', 'sk-dum…0001', 1, '` + plaintext + `');
+		PRAGMA user_version=34;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	readTx, err := reader.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readTx.Rollback()
+	var count int
+	if err := readTx.QueryRow("SELECT count(*) FROM api_keys").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	database, err = Open(path, nil)
+	if err != nil {
+		t.Fatalf("Open must not fail when the post-migration checkpoint is busy: %v", err)
+	}
+	defer database.Close()
+	page, err := database.PluginLogsPage(billing.PluginLogQuery{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, entry := range page.Entries {
+		if strings.Contains(entry.Message, "checkpoint") {
+			found = true
+			if entry.Level != billing.PluginLogError {
+				t.Errorf("checkpoint warning level=%s want error", entry.Level)
+			}
+			if strings.Contains(entry.Message, plaintext) {
+				t.Errorf("checkpoint warning leaks key material: %s", entry.Message)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no checkpoint warning in plugin logs: %+v", page.Entries)
 	}
 }
