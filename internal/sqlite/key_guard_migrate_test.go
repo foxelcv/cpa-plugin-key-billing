@@ -238,6 +238,10 @@ func snapshotDatabaseFiles(t *testing.T, path, target string) {
 	}
 }
 
+// NOTE (S2-P2): previousBuild below runs the CURRENT initSchema, i.e. the migration with
+// secure_delete ON, so it models "scrubbed but not yet checkpointed", not an old build.
+// The old build's behaviour (secure_delete OFF, thousands of rows, scan while open) is in
+// key_guard_scrub_test.go.
 // A previous build that migrated to schema 35 without checkpointing and then crashed
 // leaves the stale pages in the main file plus the new pages in the -wal file. Opening
 // that database migrates nothing, so the leftover WAL alone must trigger the checkpoint.
