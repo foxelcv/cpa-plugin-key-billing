@@ -9,7 +9,17 @@ const GUARD_BUILTIN_PROFILES = ["light", "standard", "strict"];
 const GUARD_SYNC_TTL_MS = 60000;
 const GUARD_RETRY_MS = [15000, 60000, 300000];
 const GUARD_CALLERS_PATH = "/v8/management/config/moderation/trust_policy/callers";
-const guardSyncState = { running: false, loadedAt: 0, failures: 0, timer: 0, status: null, profiles: [], strictProfile: "strict" };
+const GUARD_MAX_PASSES = 5;
+const guardSyncState = {
+  running: false,
+  rerun: false,
+  loadedAt: 0,
+  failures: 0,
+  timer: 0,
+  status: null,
+  profiles: [],
+  strictProfile: "strict"
+};
 
 function guardProfileText(value) {
   if (!value) return m("ui.guard_default");
@@ -44,33 +54,45 @@ async function reportGuardSync(revision, ok, error) {
   return writeAdmin("POST", "/keys/guard/result", { revision, ok, error: ok ? "" : String(error?.message || error || "").slice(0, 500) });
 }
 
+// One plan, write and report. Returns the plugin's answer to the report, or null when there was nothing to report
+// (host without moderation). progress.revision always holds the last planned revision for failure reports.
+async function syncGuardOnce(progress) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const probe = await probeGuardHost();
+    const plan = await plugin("POST", "/keys/guard/plan", { host: probe.host, callers: probe.callers || null }, { command: true });
+    progress.revision = plan.revision;
+    if (plan.action === "skip") return null;
+    if (plan.action === "write") {
+      try {
+        await api("PUT", GUARD_CALLERS_PATH, plan.callers, { headers: probe.etag ? { "If-Match": probe.etag } : {}, command: true });
+      } catch (error) {
+        if (error.status === 412 && attempt === 0) continue; // configuration changed underneath us: re-read once
+        throw error;
+      }
+    }
+    return reportGuardSync(plan.revision, true);
+  }
+  return null;
+}
+
 async function runGuardSync() {
   if (guardSyncState.running || currentRole !== "admin") return;
   guardSyncState.running = true;
   clearTimeout(guardSyncState.timer);
-  let revision = "";
+  const progress = { revision: "" };
   try {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const probe = await probeGuardHost();
-      const plan = await plugin("POST", "/keys/guard/plan", { host: probe.host, callers: probe.callers || null }, { command: true });
-      revision = plan.revision;
-      if (plan.action === "skip") break;
-      if (plan.action === "write") {
-        try {
-          await api("PUT", GUARD_CALLERS_PATH, plan.callers, { headers: probe.etag ? { "If-Match": probe.etag } : {}, command: true });
-        } catch (error) {
-          if (error.status === 412 && attempt === 0) continue; // configuration changed underneath us: re-read once
-          throw error;
-        }
-      }
-      await reportGuardSync(revision, true);
-      guardSyncState.failures = 0;
-      break;
+    // A sync requested while one is in flight (rerun), or a report the plugin calls stale because the settings
+    // changed after the plan, plans again from the latest revision, so overlapping edits converge.
+    for (let pass = 0; pass < GUARD_MAX_PASSES; pass++) {
+      guardSyncState.rerun = false;
+      const result = await syncGuardOnce(progress);
+      if (result?.stale) guardSyncState.rerun = true; else if (result) guardSyncState.failures = 0;
+      if (!guardSyncState.rerun) break;
     }
   } catch (error) {
     if (error instanceof StaleRequestError || error instanceof AuthError) return;
     guardSyncState.failures++;
-    await reportGuardSync(revision, false, error).catch(() => {});
+    await reportGuardSync(progress.revision, false, error).catch(() => {});
     const delay = GUARD_RETRY_MS[Math.min(guardSyncState.failures - 1, GUARD_RETRY_MS.length - 1)];
     guardSyncState.timer = setTimeout(() => runGuardSync().then(renderKeys), delay);
   } finally {
@@ -81,13 +103,16 @@ async function runGuardSync() {
 }
 
 async function refreshGuardSync(force = false) {
-  if (guardSyncState.running || (!force && Date.now() - guardSyncState.loadedAt < GUARD_SYNC_TTL_MS)) return;
+  if (guardSyncState.running) {
+    if (force) guardSyncState.rerun = true; // picked up by the running sync once it finishes
+    return;
+  }
+  if (!force && Date.now() - guardSyncState.loadedAt < GUARD_SYNC_TTL_MS) return;
   const pending = (resources.admin.keys.value || []).some((view) => view.guard_sync === "pending");
   if (!pending && !force && guardSyncState.loadedAt) return;
   await runGuardSync();
   renderKeys();
 }
-
 async function saveKeyGuard(view, tier, profile) {
   await submitKeyChange(view.scope, async () => {
     await mutateAdmin("POST", "/keys/guard", { scopes: [view.scope], tier, profile });

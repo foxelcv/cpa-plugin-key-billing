@@ -20,7 +20,7 @@ class HttpError extends Error {
 function harness({ role = "admin", pendingKeys = true } = {}) {
   const calls = [];
   const timers = [];
-  const script = { host: {}, hostCallers: [], plan: null, putOutcomes: [] };
+  const script = { host: {}, hostCallers: [], plan: null, putOutcomes: [], putGates: [], reportResults: [] };
   const sandbox = {
     m: (key) => key,
     currentRole: role,
@@ -44,6 +44,8 @@ function harness({ role = "admin", pendingKeys = true } = {}) {
         };
       }
       if (method === "PUT") {
+        const gate = script.putGates.shift();
+        if (gate) await gate; // lets a test hold a write open while it requests another sync
         const outcome = script.putOutcomes.shift();
         if (outcome) throw new HttpError(outcome);
         return {};
@@ -58,12 +60,12 @@ function harness({ role = "admin", pendingKeys = true } = {}) {
     },
     async writeAdmin(method, path, body) {
       calls.push({ kind: "report", method, path, body });
-      return {};
+      return script.reportResults.shift() || {};
     }
   };
   let etags = 0;
   script.host.etag = () => `"etag-${++etags}"`;
-  const exported = vm.runInNewContext(`${source}; ({ runGuardSync, guardSyncState, GUARD_RETRY_MS, GUARD_CALLERS_PATH })`, sandbox);
+  const exported = vm.runInNewContext(`${source}; ({ runGuardSync, refreshGuardSync, guardSyncState, GUARD_RETRY_MS, GUARD_CALLERS_PATH, GUARD_MAX_PASSES })`, sandbox);
   const puts = () => calls.filter((c) => c.kind === "host" && c.method === "PUT").map((c) => ({ ...c, body: plain(c.body) }));
   const reports = () => calls.filter((c) => c.kind === "report").map((c) => plain(c.body));
   return { ...exported, calls, timers, script, puts, reports };
@@ -168,4 +170,52 @@ test("only administrators sync", async () => {
   h.script.plan = () => writePlan();
   await h.runGuardSync();
   assert.equal(h.calls.length, 0);
+});
+
+test("a forced refresh requested while a sync is in flight re-plans from the latest revision", async () => {
+  const h = harness();
+  let release;
+  h.script.putGates = [new Promise((resolve) => (release = resolve))];
+  // The first plan is for rev1; by the time the plugin hears the report the settings are at rev2, so it answers stale.
+  const revisions = ["rev1", "rev2"];
+  h.script.plan = () => writePlan(revisions.shift());
+  h.script.reportResults = [{ synced: false, stale: true }];
+  const first = h.refreshGuardSync(true);
+  while (h.puts().length < 1) await new Promise((resolve) => setImmediate(resolve));
+  await h.refreshGuardSync(true); // returns at once: a sync is running
+  assert.equal(h.puts().length, 1);
+  release();
+  await first;
+  assert.equal(h.puts().length, 2, "the request made during the first sync produced a second plan and write");
+  assert.deepEqual(h.reports(), [
+    { revision: "rev1", ok: true, error: "" },
+    { revision: "rev2", ok: true, error: "" }
+  ]);
+  assert.equal(h.guardSyncState.failures, 0);
+  assert.equal(h.guardSyncState.running, false);
+  assert.equal(h.timers.length, 0);
+});
+
+test("a stale report alone triggers a re-plan, and a stale answer is never treated as a failure", async () => {
+  const h = harness();
+  const revisions = ["rev1", "rev2"];
+  h.script.plan = () => writePlan(revisions.shift());
+  h.script.reportResults = [{ synced: false, stale: true }];
+  h.guardSyncState.failures = 2;
+  await h.runGuardSync();
+  assert.equal(h.puts().length, 2);
+  assert.deepEqual(h.reports().map((r) => r.revision), ["rev1", "rev2"]);
+  assert.equal(h.guardSyncState.failures, 0, "only the final synced answer clears failures");
+  assert.equal(h.timers.length, 0);
+});
+
+test("endless stale answers stop after a bounded number of passes", async () => {
+  const h = harness();
+  let n = 0;
+  h.script.plan = () => writePlan(`rev${++n}`);
+  h.script.reportResults = Array.from({ length: 50 }, () => ({ synced: false, stale: true }));
+  await h.runGuardSync();
+  assert.equal(h.puts().length, h.GUARD_MAX_PASSES);
+  assert.equal(h.guardSyncState.running, false);
+  assert.equal(h.timers.length, 0, "stale is not a failure: no retry timer");
 });
