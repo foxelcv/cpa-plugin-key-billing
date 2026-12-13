@@ -161,14 +161,21 @@ func (a *App) planGuardSync(req ManagementRequest) ManagementResponse {
 	case !body.Host.Moderation:
 		return skip(guardWarnNoModeration)
 	}
-	if a.syncGuardViaHost() {
-		// The plugin writes its block itself; the page has nothing to PUT or report. The call
-		// above is also the retry of a failed sync: the page plans again while keys are pending.
+	if outcome := a.syncGuardViaHost(); outcome != guardHostNotApplicable {
+		// The plugin writes its block itself; the page has nothing to PUT or report. This call is also
+		// the retry of a failed sync: the page plans again while keys are pending. A failure comes back
+		// as action "retry" so the page backs off on its existing schedule (the failure is already
+		// recorded here, so the page must not report it again).
 		a.guardSync.mu.Lock()
 		a.guardSync.warning = ""
+		lastError := a.guardSync.lastError
 		a.guardSync.mu.Unlock()
 		_, current := a.store.GuardRules()
-		return JSONResponse(http.StatusOK, map[string]any{"action": "skip", "warning": "", "callers": []json.RawMessage{}, "revision": current})
+		result := map[string]any{"action": "skip", "warning": "", "callers": []json.RawMessage{}, "revision": current}
+		if outcome == guardHostFailed {
+			result["action"], result["error"] = "retry", lastError
+		}
+		return JSONResponse(http.StatusOK, result)
 	}
 	merged, err := mergeGuardCallers(body.Callers, guardCallerRules(rules))
 	if err != nil {

@@ -219,3 +219,18 @@ test("endless stale answers stop after a bounded number of passes", async () => 
   assert.equal(h.guardSyncState.running, false);
   assert.equal(h.timers.length, 0, "stale is not a failure: no retry timer");
 });
+test("a retry plan (the plugin's own host write failed) enters the failure backoff without a PUT or a second report", async () => {
+  const h = harness();
+  h.script.plan = () => ({ action: "retry", revision: "rev1", error: "conflict: busy", callers: [] });
+  await h.runGuardSync();
+  assert.equal(h.puts().length, 0, "no page PUT when the plugin owns the write");
+  assert.equal(h.reports().length, 0, "the plugin already recorded this failure");
+  assert.equal(h.guardSyncState.failures, 1);
+  assert.deepEqual(h.timers.map((t) => t.delay), [h.GUARD_RETRY_MS[0]]);
+  await h.timers[0].fn();
+  assert.deepEqual(h.timers.map((t) => t.delay), [15000, 60000], "backoff grows on the existing schedule");
+  // The retry succeeds: the plugin syncs by itself and the page plan is a plain skip.
+  h.script.plan = () => ({ action: "skip", revision: "rev1", warning: "", callers: [] });
+  await h.timers[1].fn();
+  assert.equal(h.timers.length, 2, "no further timer once the plugin reports no failure");
+});

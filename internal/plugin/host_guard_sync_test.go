@@ -267,3 +267,29 @@ func TestGuardPlanWithCapabilityStillSkipsHostsWithoutModeration(t *testing.T) {
 		t.Fatal("no callback may be made for a host without moderation")
 	}
 }
+
+func TestGuardPlanWithCapabilityReportsCallbackFailureAsRetryNotSkip(t *testing.T) {
+	host := &policyHost{reply: func(int) (json.RawMessage, error) {
+		return json.RawMessage(`{"applied":false,"error_code":"conflict","message":"busy"}`), nil
+	}}
+	app := guardSyncApp(t, true, host)
+	setGuard(t, app, guardKeyA, "trusted", "") // fails once: failures == 1
+	resp := callManagement(t, app, http.MethodPost, routeKeysGuardPlan, nil, supportedHost([]any{}))
+	var out map[string]any
+	if err := json.Unmarshal(resp.Body, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["action"] != "retry" {
+		t.Fatalf("action = %v, want retry: a failed callback must not look like a skip", out["action"])
+	}
+	if msg, _ := out["error"].(string); !strings.Contains(msg, "conflict") {
+		t.Fatalf("error = %q, want the host error", msg)
+	}
+	if got := keyRowByScope(t, app, billing.CallerScope(guardKeyA))["guard_sync"]; got != "pending" {
+		t.Fatalf("guard_sync = %v, want pending", got)
+	}
+	// The plan's own callback attempt counted once; the page must not report it again.
+	if st := guardSyncInfo(t, app); st["failures"] != float64(2) {
+		t.Fatalf("failures = %v, want 2 (set + plan, one per attempt)", st["failures"])
+	}
+}

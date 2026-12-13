@@ -55,13 +55,14 @@ async function reportGuardSync(revision, ok, error) {
 }
 
 // One plan, write and report. Returns the plugin's answer to the report, or null when there was nothing to report
-// (host without moderation). progress.revision always holds the last planned revision for failure reports.
+// (host without moderation) or {retry} when the plugin's own host write failed. progress.revision always holds the last planned revision for failure reports.
 async function syncGuardOnce(progress) {
   for (let attempt = 0; attempt < 2; attempt++) {
     const probe = await probeGuardHost();
     const plan = await plugin("POST", "/keys/guard/plan", { host: probe.host, callers: probe.callers || null }, { command: true });
     progress.revision = plan.revision;
     if (plan.action === "skip") return null;
+    if (plan.action === "retry") return { retry: plan.error || "host write failed" }; // the plugin's own write failed and is recorded
     if (plan.action === "write") {
       try {
         await api("PUT", GUARD_CALLERS_PATH, plan.callers, { headers: probe.etag ? { "If-Match": probe.etag } : {}, command: true });
@@ -75,6 +76,13 @@ async function syncGuardOnce(progress) {
   return null;
 }
 
+// Counts one failed sync and retries on the growing, capped schedule.
+function scheduleGuardRetry() {
+  guardSyncState.failures++;
+  const delay = GUARD_RETRY_MS[Math.min(guardSyncState.failures - 1, GUARD_RETRY_MS.length - 1)];
+  guardSyncState.timer = setTimeout(() => runGuardSync().then(renderKeys), delay);
+}
+
 async function runGuardSync() {
   if (guardSyncState.running || currentRole !== "admin") return;
   guardSyncState.running = true;
@@ -86,15 +94,17 @@ async function runGuardSync() {
     for (let pass = 0; pass < GUARD_MAX_PASSES; pass++) {
       guardSyncState.rerun = false;
       const result = await syncGuardOnce(progress);
+      if (result?.retry) {
+        scheduleGuardRetry();
+        break;
+      }
       if (result?.stale) guardSyncState.rerun = true; else if (result) guardSyncState.failures = 0;
       if (!guardSyncState.rerun) break;
     }
   } catch (error) {
     if (error instanceof StaleRequestError || error instanceof AuthError) return;
-    guardSyncState.failures++;
     await reportGuardSync(progress.revision, false, error).catch(() => {});
-    const delay = GUARD_RETRY_MS[Math.min(guardSyncState.failures - 1, GUARD_RETRY_MS.length - 1)];
-    guardSyncState.timer = setTimeout(() => runGuardSync().then(renderKeys), delay);
+    scheduleGuardRetry();
   } finally {
     guardSyncState.running = false;
     guardSyncState.loadedAt = Date.now();

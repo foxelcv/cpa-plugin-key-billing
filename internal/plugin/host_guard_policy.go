@@ -36,29 +36,38 @@ type hostPolicySyncResponse struct {
 	Message   string `json:"message,omitempty"`
 }
 
+// guardHostOutcome tells a caller what syncGuardViaHost did.
+type guardHostOutcome int
+
+const (
+	guardHostNotApplicable guardHostOutcome = iota // no capability: the page-driven sync applies
+	guardHostSynced                                // nothing to write, or the write was applied
+	guardHostFailed                                // attempted and failed; failure already recorded, keys stay pending
+)
+
 // syncGuardViaHost writes the plugin's rule block through the host callback and marks the written
-// revision synced. It reports whether the plugin handled the sync, so the caller knows the page
-// path is not needed; a failed attempt is handled too: the keys stay pending with last_error.
-func (a *App) syncGuardViaHost() bool {
+// revision synced. A failed attempt is recorded once (last_error, failures) and reported as
+// guardHostFailed so the page backs off; it never falls back to the page PUT.
+func (a *App) syncGuardViaHost() guardHostOutcome {
 	if !a.policySyncBlock.Load() || a.hostCaller == nil {
-		return false
+		return guardHostNotApplicable
 	}
 	// One sync at a time, reading the rules inside the lock: a later request never loses to an
 	// earlier one that read older rules.
 	a.guardSync.hostMu.Lock()
 	defer a.guardSync.hostMu.Unlock()
 	if a.store.GuardPending() == 0 {
-		return true
+		return guardHostSynced
 	}
 	rules, revision := a.store.GuardRules()
 	if err := a.callPolicySyncBlock(rules); err != nil {
 		a.noteGuardFailure(err.Error())
-		return true
+		return guardHostFailed
 	}
 	matched, err := a.store.MarkGuardSynced(revision)
 	if err != nil {
 		a.noteGuardFailure(err.Error())
-		return true
+		return guardHostFailed
 	}
 	a.guardSync.mu.Lock()
 	a.guardSync.lastAttempt = a.store.Now()
@@ -66,7 +75,7 @@ func (a *App) syncGuardViaHost() bool {
 		a.guardSync.lastError, a.guardSync.failures = "", 0
 	}
 	a.guardSync.mu.Unlock()
-	return true
+	return guardHostSynced
 }
 
 func (a *App) callPolicySyncBlock(rules []billing.GuardRule) error {
