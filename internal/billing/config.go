@@ -16,20 +16,32 @@ const DefaultStateFile = "plugins/cpa-key-billing-state-v1.db"
 const maxRetentionDays = RetentionDays((1<<63 - 1) / (24 * time.Hour))
 
 type Config struct {
-	Enabled                   bool          `yaml:"enabled"`
-	Debug                     bool          `yaml:"debug"`
-	StateFile                 string        `yaml:"state_file"`
-	CodexFastModeBilling      bool          `yaml:"codex_fast_mode_billing"`
-	RequestEventRetentionDays RetentionDays `yaml:"request_event_retention_days"`
-	AllowUnpricedModels       bool          `yaml:"allow_unpriced_models"`
-	AllowUnsyncedKeys         bool          `yaml:"allow_unsynced_keys"`
-	CNYPerUSD                 ExchangeRate  `yaml:"cny_per_usd"`
-	MaskAPIKeyViewEmails      bool          `yaml:"mask_api_key_view_emails"`
-	AllowAPIKeyQuotaReset     bool          `yaml:"allow_api_key_quota_reset"`
-	APIKeyOnlyUI              bool          `yaml:"api_key_only_ui"`
-	PublicBaseURL             string        `yaml:"public_base_url"`
-	Routing                   RoutingConfig `yaml:"routing"`
+	Enabled                   bool                 `yaml:"enabled"`
+	Debug                     bool                 `yaml:"debug"`
+	StateFile                 string               `yaml:"state_file"`
+	CodexFastModeBilling      bool                 `yaml:"codex_fast_mode_billing"`
+	RequestEventRetentionDays RetentionDays        `yaml:"request_event_retention_days"`
+	AllowUnpricedModels       bool                 `yaml:"allow_unpriced_models"`
+	AllowUnsyncedKeys         bool                 `yaml:"allow_unsynced_keys"`
+	CNYPerUSD                 ExchangeRate         `yaml:"cny_per_usd"`
+	MaskAPIKeyViewEmails      bool                 `yaml:"mask_api_key_view_emails"`
+	AllowAPIKeyQuotaReset     bool                 `yaml:"allow_api_key_quota_reset"`
+	APIKeyOnlyUI              bool                 `yaml:"api_key_only_ui"`
+	PublicBaseURL             string               `yaml:"public_base_url"`
+	Routing                   RoutingConfig        `yaml:"routing"`
+	ScrubLegacyPlaintext      ScrubLegacyPlaintext `yaml:"scrub_legacy_plaintext"`
 }
+
+// ScrubLegacyPlaintext controls the one-time physical scrub (VACUUM + WAL checkpoint)
+// that removes legacy plaintext API keys left in freed space of the billing database
+// by builds before schema 35. Once (default) scrubs on the first open that finds no
+// completion marker; Off never scrubs.
+type ScrubLegacyPlaintext string
+
+const (
+	ScrubLegacyPlaintextOnce ScrubLegacyPlaintext = "once"
+	ScrubLegacyPlaintextOff  ScrubLegacyPlaintext = "off"
+)
 
 type RetentionDays int
 
@@ -58,6 +70,7 @@ func DefaultConfig() Config {
 		RequestEventRetentionDays: 365,
 		CNYPerUSD:                 DefaultExchangeRate,
 		Routing:                   RoutingConfig{Strategy: "round-robin", SessionAffinityTTL: "1h"},
+		ScrubLegacyPlaintext:      ScrubLegacyPlaintextOnce,
 	}
 }
 
@@ -117,6 +130,14 @@ func (c Config) normalized() (Config, error) {
 		c.Routing.Strategy = "fill-first"
 	default:
 		return Config{}, fmt.Errorf("routing.strategy must be round-robin, weighted-round-robin, or fill-first")
+	}
+	switch ScrubLegacyPlaintext(strings.ToLower(strings.TrimSpace(string(c.ScrubLegacyPlaintext)))) {
+	case "", ScrubLegacyPlaintextOnce:
+		c.ScrubLegacyPlaintext = ScrubLegacyPlaintextOnce
+	case ScrubLegacyPlaintextOff:
+		c.ScrubLegacyPlaintext = ScrubLegacyPlaintextOff
+	default:
+		return Config{}, fmt.Errorf("scrub_legacy_plaintext must be once or off")
 	}
 	c.Routing.SessionAffinityTTL = strings.TrimSpace(c.Routing.SessionAffinityTTL)
 	if c.Routing.SessionAffinityTTL == "" {

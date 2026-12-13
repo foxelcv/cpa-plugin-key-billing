@@ -14,6 +14,7 @@ Source paths are relative to this repository's root:
 - **Go changes:** Run `go vet ./...` and `go test -race ./...`.
 - **Frontend changes:** Start `python3 scripts/frontend_dummy_backend.py` on a port other than the default 8765, such as `--port 18765`, and verify affected desktop and narrow-screen layouts with Ego Lite (`ego-browser`), beyond static checks. Add `--host cpamc` or `--host cpamp` to check host-specific styles inside those shells.
 - **Frontend regression scripts:** Store JavaScript scripts used with `ego-browser` for browser regression testing in a temporary directory, never in the project's `scripts/` directory.
+- **Moderation sync changes:** After changing the key trust/profile sync or the key-disable path, run `scripts/e2e_guard_joint.sh <path to the owner's CLIProxyAPI fork>` (builds the real plugin and host, drives the panel sync over the management API, and checks the request outcome with a local stub); `scripts/guard_sync.test.mjs` covers the page logic in `npm test --prefix scripts`. When the host advertises `policy_sync_block`, the plugin writes its `source: key-billing` block itself through `host.policy.sync_block` inside the management request (`internal/plugin/host_guard_policy.go`); the page sync above remains the fallback for hosts without it, and both must keep working.
 - **Billing changes:** Run `scripts/e2e_cpa_billing.sh v8.0.44` after modifying any billing behavior, including usage parsing, pricing, quota enforcement, or failure reporting. Keep this baseline aligned with the minimum supported CLIProxyAPI version in `README.md` and `README.en.md`.
 
 ## Frontend Layout
@@ -33,7 +34,7 @@ Source paths are relative to this repository's root:
 
 ## Architecture Invariants
 
-- Implement every plugin feature within CLIProxyAPI's existing capabilities. Do not propose or rely on CLIProxyAPI modifications as part of the plugin implementation.
+- Implement every plugin feature within CLIProxyAPI's existing capabilities by default. The plugin may use optional capabilities added to the owner's CLIProxyAPI fork (for example `access.disabled-api-keys`), but only when it detects them at runtime and degrades gracefully on upstream or older CLIProxyAPI: the feature must still work on the plugin side, warn once, and never fail requests or become open access. Core plaintext-free rules still apply.
 - `usage.handle` is the only source of provider usage, billing data, latency, and upstream failure details. Do not reconstruct usage from raw responses or request/response lifecycle hooks.
 - Use `request.intercept_before` only for admission controls such as model, quota, and concurrency enforcement. Use `request.complete` only for lifecycle bookkeeping such as releasing concurrency slots.
 - Use `response.intercept_after` only to filter model catalogs by routing rules. Return every other response unchanged without decoding its bodies. Catalog filtering is a display convenience, not access control.

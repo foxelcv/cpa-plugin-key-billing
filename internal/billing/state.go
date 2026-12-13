@@ -61,7 +61,13 @@ type KeyState struct {
 	CreatedAt      time.Time `json:"created_at,omitzero"`
 	VisitorHistory string    `json:"visitor_history,omitempty"`
 	// Disabled keys are refused before routing and cannot sign in to the visitor page.
-	Disabled         bool          `json:"disabled,omitempty"`
+	// The panel also flips CLIProxyAPI's access.disabled-api-keys, so the key stays configured.
+	Disabled bool `json:"disabled,omitempty"`
+	// GuardTier/GuardProfile are synced into moderation.trust_policy.callers;
+	// GuardSynced is the "tier|profile" value CLIProxyAPI last confirmed.
+	GuardTier        string        `json:"guard_tier,omitempty"`
+	GuardProfile     string        `json:"guard_profile,omitempty"`
+	GuardSynced      string        `json:"guard_synced,omitempty"`
 	PlanID           string        `json:"plan_id,omitempty"`
 	ConcurrencyLimit int           `json:"concurrency_limit,omitempty"`
 	RouteBindings    RouteBindings `json:"route_bindings"`

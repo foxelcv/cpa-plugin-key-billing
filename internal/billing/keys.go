@@ -19,6 +19,9 @@ type KeyView struct {
 	PlanName           string            `json:"plan_name,omitempty"`
 	VisitorHistory     string            `json:"visitor_history"`
 	Disabled           bool              `json:"disabled"`
+	GuardTier          string            `json:"guard_tier,omitempty"`
+	GuardProfile       string            `json:"guard_profile,omitempty"`
+	GuardSync          string            `json:"guard_sync"`
 	ConcurrencyLimit   int               `json:"concurrency_limit"`
 	CurrentConcurrency int               `json:"current_concurrency"`
 	RouteBindings      RouteBindings     `json:"route_bindings"`
@@ -73,6 +76,9 @@ func (s *Store) keyView(state *State, scope string, key *KeyState, plan *Plan, n
 		PlanName:           planName,
 		VisitorHistory:     NormalizeVisitorHistory(key.VisitorHistory),
 		Disabled:           key.Disabled,
+		GuardTier:          key.GuardTier,
+		GuardProfile:       key.GuardProfile,
+		GuardSync:          guardSyncState(key),
 		QuotaView:          quotaView(key.Cycles, plan, s.cfg.CNYPerUSD, now),
 		ConcurrencyLimit:   key.ConcurrencyLimit,
 		CurrentConcurrency: s.activeByScope[scope],

@@ -645,5 +645,61 @@
       "%s",
       "%s"
     ]
+  },
+  "Review profile must be 1 to 64 letters, digits, hyphens or underscores": {
+    "key": "backend.review_profile_must_be_1_to_64_letters_digits_hyphens_or_underscores",
+    "formats": []
+  },
+  "Host caller rule %d is not an object": {
+    "key": "backend.host_caller_rule_value_is_not_an_object",
+    "formats": [
+      "%d"
+    ]
+  },
+  "Administrator set moderation trust settings for %d API key(s)": {
+    "key": "backend.administrator_set_moderation_trust_settings_for_value_api_keys",
+    "formats": [
+      "%d"
+    ]
+  },
+  "Moderation trust settings sync to CLIProxyAPI failed: %s": {
+    "key": "backend.moderation_trust_settings_sync_to_cliproxyapi_failed_value",
+    "formats": [
+      "%s"
+    ]
+  },
+  "This CLIProxyAPI version does not support moderation; key trust settings were not synced and its configuration was not changed": {
+    "key": "backend.this_cliproxyapi_version_does_not_support_moderation_not_synced",
+    "formats": []
+  },
+  "CLIProxyAPI has no moderation section; key trust settings were not synced and its configuration was not changed": {
+    "key": "backend.cliproxyapi_has_no_moderation_section_not_synced",
+    "formats": []
+  },
+  "Too many host caller rules": {
+    "key": "backend.too_many_host_caller_rules",
+    "formats": []
+  },
+  "Trust tier must be trusted, normal or empty (automatic)": {
+    "key": "backend.trust_tier_must_be_trusted_normal_or_empty_automatic",
+    "formats": []
+  },
+  "This CLIProxyAPI version cannot disable API keys in place; disabled keys are refused by this plugin only and its configuration was not changed": {
+    "key": "backend.this_cliproxyapi_version_cannot_disable_api_keys_in_place",
+    "formats": []
+  },
+  "Failed to disable %d API key(s) in CLIProxyAPI: %s": {
+    "key": "backend.failed_to_disable_value_api_keys_in_cliproxyapi_value",
+    "formats": [
+      "%d",
+      "%s"
+    ]
+  },
+  "Failed to enable %d API key(s) in CLIProxyAPI: %s": {
+    "key": "backend.failed_to_enable_value_api_keys_in_cliproxyapi_value",
+    "formats": [
+      "%d",
+      "%s"
+    ]
   }
 }

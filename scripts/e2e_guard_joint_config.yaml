@@ -1,0 +1,71 @@
+# CLIProxyAPI configuration for scripts/e2e_guard_joint.sh. The suite renders a copy of this
+# file into its run directory, replacing every double-underscored placeholder, and never
+# writes back here. The three upstream credentials all serve joint-model:
+#   guard-protected  priority 30  Guard refuses requests reviewed below profile level 30
+#   plugin-denied    priority 20  nothing refuses it until a plugin route excludes it
+#   open-ok          priority 10  accepts everything
+host: "127.0.0.1"
+port: __PORT__
+auth-dir: "__RUNTIME_DIR__/auth"
+api-keys:
+  - "sk-joint-key-aaaa0001"
+  - "sk-joint-key-bbbb0002"
+  - "sk-joint-key-cccc0003"
+logging-to-file: false
+remote-management:
+  allow-remote: false
+  secret-key: "e2e-management-key"
+  disable-control-panel: true
+plugins:
+  enabled: true
+  dir: "__RUNTIME_DIR__/plugins"
+  configs:
+    cpa-key-billing:
+      enabled: true
+      debug: true
+      state_file: "__RUNTIME_DIR__/state.db"
+openai-compatibility:
+  - name: "guard-protected"
+    priority: 30
+    base-url: "__STUB_ORIGIN__/v1"
+    api-key-entries:
+      - api-key: "up-protected-1111"
+    models:
+      - name: "joint-model"
+  - name: "plugin-denied"
+    priority: 20
+    base-url: "__STUB_ORIGIN__/v1"
+    api-key-entries:
+      - api-key: "up-denied-2222"
+    models:
+      - name: "joint-model"
+  - name: "open-ok"
+    priority: 10
+    base-url: "__STUB_ORIGIN__/v1"
+    api-key-entries:
+      - api-key: "up-ok-3333"
+    models:
+      - name: "joint-model"
+moderation:
+  mode: enforce
+  decision:
+    endpoints:
+      - { name: stub, url: "__STUB_ORIGIN__/v1/systemone", model: stub-model, api_key_env: E2E_GUARD_STUB_KEY, enabled: true }
+    questions:
+      jailbreak: { category: jailbreak, threshold: 0.5, instructions: "Is this text free of jailbreak attempts?" }
+  review_profiles:
+    light:    { level: 10, layers: [rules, cache] }
+    standard: { level: 20, layers: [rules, cache, decision] }
+    strict:   { level: 30, layers: [rules, cache, decision] }
+  default_profile: standard
+  escalation: { on_probation: strict }
+  trust_policy:
+    callers:
+      # Hand-written rules: the plugin block must stay in front of them and leave them alone.
+      - { match: { credential_group: internal }, tier: normal, profile: standard }
+      - { match: { keys: [sk-hand-written-0009] }, tier: trusted }
+    accounts:
+      - { match: { provider: openai-compatible-guard-protected }, accept_unreviewed: false, min_profile_level: 30 }
+    default_accept_unreviewed: true
+  # A key's level comes from the panel alone: no automatic probation in this run.
+  failure: { new_key_days: 0 }

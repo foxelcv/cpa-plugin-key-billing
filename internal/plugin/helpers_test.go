@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"cpa-key-billing/internal/billing"
+	"cpa-key-billing/internal/sqlite"
 )
 
 func billOneRequest(t *testing.T, app *App, apiKey string, outputTokens int64) {
@@ -138,7 +139,8 @@ func newTestApp(t *testing.T) *App {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return newApp(billing.NewStore(openRepository, func(context.Context) ([]byte, error) { return raw, nil }))
+	open := func(path string) (billing.Repository, error) { return sqlite.Open(path, quotaHeaderReport) }
+	return newApp(billing.NewStore(open, func(context.Context) ([]byte, error) { return raw, nil }))
 }
 
 func mustJSONRaw(t *testing.T, value any) json.RawMessage {

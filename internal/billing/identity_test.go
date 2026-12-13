@@ -58,3 +58,28 @@ func TestPreviewKeyDoesNotLeakShortKeys(t *testing.T) {
 		})
 	}
 }
+
+// TestCallerScope_GoldenVector pins CallerScope to the vectors in CLIProxyAPI's
+// sdk/cliproxy/session/caller_scope_golden_test.go. The plugin writes these scopes into
+// moderation.trust_policy.callers and the host compares them with its own CallerScope,
+// so both sides must change together: update the host file and this one in the same step.
+func TestCallerScope_GoldenVector(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{"sk-test-key", "77d0733fdace02160ead9f5ff92daef6ecd5ca24362eacc0eaafb71a5e92a940"},
+		{"  sk-test-key\t", "77d0733fdace02160ead9f5ff92daef6ecd5ca24362eacc0eaafb71a5e92a940"},
+		{"sk-test-key-2", "7b36945081bd3f95cda72f5f396c34430a311190d47761c91ef1303a500f93f3"},
+		{"key with spaces", "9fcceaab049dd6dbbd569ecca758de77e19f5224117ab287486074c3c1e73d40"},
+		{"unicode-密钥-1", "1a658ed67a1fd6c4b2e9211258750dd2bac44c07d1309dbd3ca93a542d037f83"},
+		{"a", "c9a947e6cfeaa58406c5e5245b2336b919635eb23bde42910e745e8bf44d3608"},
+		{"", ""},
+		{"   ", ""},
+	}
+	for _, tt := range tests {
+		if got := CallerScope(tt.input); got != tt.want {
+			t.Errorf("CallerScope(%q) = %q, want %q", tt.input, got, tt.want)
+		}
+	}
+}

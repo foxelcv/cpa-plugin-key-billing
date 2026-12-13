@@ -58,6 +58,7 @@ plugins:
       request_event_retention_days: 365 # 历史保留天数；缩短会删除超期数据
       mask_api_key_view_emails: false # 隐藏 API Key 查询页的完整邮箱
       allow_api_key_quota_reset: false # 允许用户重置可访问的 Codex / Claude 认证文件额度，消耗上游重置次数
+      scrub_legacy_plaintext: "once" # once（默认）：首次打开时重建一次数据库，清除 schema 35 之前的版本留在空闲空间里的旧明文 API Key；off：从不重建
       routing:
         strategy: "round-robin" # round-robin、weighted-round-robin、fill-first
         session-affinity: false # 同一会话优先复用可用凭证

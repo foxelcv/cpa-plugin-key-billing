@@ -270,6 +270,9 @@ func (a *App) setKeyConcurrency(req ManagementRequest) ManagementResponse {
 	return JSONResponse(http.StatusOK, struct{}{})
 }
 
+// setKeyDisabled flips the plugin's own flag (refused before routing). The page flips
+// CLIProxyAPI's access.disabled-api-keys itself, as it does for credential groups, so the
+// plugin never sees a plaintext key; decodeStrict refuses any extra field.
 func (a *App) setKeyDisabled(req ManagementRequest) ManagementResponse {
 	var body struct {
 		Scopes   []string `json:"scopes"`
@@ -314,6 +317,7 @@ func (a *App) deleteKeys(req ManagementRequest) ManagementResponse {
 	}
 	a.scheduler.prune(live)
 	a.store.AddPluginLog(billing.PluginLogInfo, "Administrator deleted %d API key(s)", deleted)
+	a.syncGuardViaHost()
 	return JSONResponse(http.StatusOK, map[string]any{"deleted": deleted})
 }
 

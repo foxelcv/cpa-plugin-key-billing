@@ -72,12 +72,16 @@ type EnvelopeError struct {
 
 type LifecycleRequest struct {
 	ConfigYAML []byte `json:"config_yaml"`
+	// PolicySyncBlock is true when the host serves host.policy.sync_block. It is absent on older hosts.
+	PolicySyncBlock bool `json:"policy_sync_block,omitempty"`
 }
 
 type Registration struct {
-	SchemaVersion uint32       `json:"schema_version"`
-	Metadata      Metadata     `json:"metadata"`
-	Capabilities  Capabilities `json:"capabilities"`
+	SchemaVersion uint32   `json:"schema_version"`
+	Metadata      Metadata `json:"metadata"`
+	// PolicySource names the moderation policy source this plugin owns (host.policy.sync_block).
+	PolicySource string       `json:"policy_source,omitempty"`
+	Capabilities Capabilities `json:"capabilities"`
 }
 
 type Metadata struct {
