@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
-	"strings"
 	"sync"
 	"time"
 
@@ -60,6 +59,8 @@ type guardSyncStatus struct {
 	lastAttempt time.Time
 	failures    int
 	warning     string
+	// hostMu serializes the host.policy.sync_block calls, which read and mark under it.
+	hostMu sync.Mutex
 }
 
 func guardCallerRules(rules []billing.GuardRule) []callerRule {
@@ -121,6 +122,7 @@ func (a *App) setKeyGuard(req ManagementRequest) ManagementResponse {
 		return errorResponse(err)
 	}
 	a.store.AddPluginLog(billing.PluginLogInfo, "Administrator set moderation trust settings for %d API key(s)", len(body.Scopes))
+	a.syncGuardViaHost()
 	return JSONResponse(http.StatusOK, struct{}{})
 }
 
@@ -159,6 +161,15 @@ func (a *App) planGuardSync(req ManagementRequest) ManagementResponse {
 	case !body.Host.Moderation:
 		return skip(guardWarnNoModeration)
 	}
+	if a.syncGuardViaHost() {
+		// The plugin writes its block itself; the page has nothing to PUT or report. The call
+		// above is also the retry of a failed sync: the page plans again while keys are pending.
+		a.guardSync.mu.Lock()
+		a.guardSync.warning = ""
+		a.guardSync.mu.Unlock()
+		_, current := a.store.GuardRules()
+		return JSONResponse(http.StatusOK, map[string]any{"action": "skip", "warning": "", "callers": []json.RawMessage{}, "revision": current})
+	}
 	merged, err := mergeGuardCallers(body.Callers, guardCallerRules(rules))
 	if err != nil {
 		return jsonMessageError(http.StatusBadRequest, "invalid", messages.FromError(err))
@@ -182,26 +193,14 @@ func (a *App) recordGuardSync(req ManagementRequest) ManagementResponse {
 	if err := decodeStrict(req.Body, &body); err != nil {
 		return errorResponse(err)
 	}
+	if !body.OK {
+		a.noteGuardFailure(body.Error)
+		return JSONResponse(http.StatusOK, map[string]any{"synced": false})
+	}
 	now := a.store.Now()
 	a.guardSync.mu.Lock()
 	defer a.guardSync.mu.Unlock()
 	a.guardSync.lastAttempt = now
-	if !body.OK {
-		msg := strings.TrimSpace(body.Error)
-		if msg == "" {
-			msg = "unknown error"
-		}
-		if r := []rune(msg); len(r) > maxGuardErrorLength {
-			msg = string(r[:maxGuardErrorLength])
-		}
-		repeated := a.guardSync.lastError == msg
-		a.guardSync.lastError = msg
-		a.guardSync.failures++
-		if !repeated {
-			a.store.AddPluginLog(billing.PluginLogError, "Moderation trust settings sync to CLIProxyAPI failed: %s", msg)
-		}
-		return JSONResponse(http.StatusOK, map[string]any{"synced": false})
-	}
 	matched, err := a.store.MarkGuardSynced(body.Revision)
 	if err != nil {
 		return errorResponse(err)

@@ -31,6 +31,9 @@ type App struct {
 	pendingSequence       uint64
 	guardSync             guardSyncStatus
 	disabledHost          disabledHostStatus
+	// policySyncBlock is true while the host advertises host.policy.sync_block; every
+	// plugin.register and plugin.reconfigure sets it afresh.
+	policySyncBlock atomic.Bool
 
 	// scrubLegacyPlaintext holds the scrub_legacy_plaintext setting used when the billing
 	// database is opened. It is atomic because the store opens the database from its own
@@ -123,6 +126,7 @@ func (a *App) configure(raw []byte) error {
 			return fmt.Errorf("Parse plugin lifecycle request: %w", errUnmarshal)
 		}
 	}
+	a.policySyncBlock.Store(req.PolicySyncBlock)
 	cfg, errDecode := billing.DecodeConfig(req.ConfigYAML)
 	if errDecode != nil {
 		return errDecode
@@ -155,6 +159,7 @@ func (a *App) registration() Registration {
 	defaults := billing.DefaultConfig()
 	return Registration{
 		SchemaVersion: SchemaVersion,
+		PolicySource:  guardSource,
 		Metadata: Metadata{
 			Name:             PluginName,
 			Version:          Version,

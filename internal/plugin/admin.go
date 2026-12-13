@@ -317,6 +317,7 @@ func (a *App) deleteKeys(req ManagementRequest) ManagementResponse {
 	}
 	a.scheduler.prune(live)
 	a.store.AddPluginLog(billing.PluginLogInfo, "Administrator deleted %d API key(s)", deleted)
+	a.syncGuardViaHost()
 	return JSONResponse(http.StatusOK, map[string]any{"deleted": deleted})
 }
 
