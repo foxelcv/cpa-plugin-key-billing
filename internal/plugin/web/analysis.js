@@ -39,21 +39,17 @@ function loadAnalysis(account, reload) {
   return settleLoads(tasks);
 }
 
-function analysisRequest(account) {
+function analysisRequest(account, { filter = apiKeyQuery(account), range = sharedTimeRanges[account ? "account" : "admin"] } = {}) {
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  const filters = apiKeyQuery(account);
-  const usage = { ...selectedRange(account), ...filters };
-  return {
-    params: new URLSearchParams({ ...usage, timezone }),
-    selection: JSON.stringify([sharedTimeRanges[account ? "account" : "admin"], filters, timezone]),
-    usage
-  };
+  const usage = { ...selectedRange(account, range), ...filter };
+  return { params: new URLSearchParams({ ...usage, timezone }), selection: JSON.stringify([range, filter, timezone]), usage };
 }
 
-function readAnalysis(account, reload) {
-  const role = account ? "account" : "admin";
-  const { params, selection, usage } = analysisRequest(account);
-  return analysisQueries[role].read(
+// A view names a filter, a range or a query of its own in place of the page's.
+function readAnalysis(account, reload, view = {}) {
+  const { analysis = analysisQueries[account ? "account" : "admin"] } = view;
+  const { params, selection, usage } = analysisRequest(account, view);
+  return analysis.read(
     selection,
     async () => {
       const revision = keyDirectory.beginRead();

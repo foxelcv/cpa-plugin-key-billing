@@ -97,16 +97,18 @@ function createPages(role) {
     }
     const rate = page.currency ? [data.currency] : [];
     const filterSources = page.filters.map((filter) => filter.source).filter(Boolean);
-    page.sources = [
-      ...new Set([...page.sections.flatMap((section) => section.sources), ...(page.queries || []), ...filterSources, ...rate])
-    ];
-    for (const editor of page.editors || []) {
-      for (const name of EDITOR_RESOURCES[editor]) if (!page.sources.includes(data[name])) page.sources.push(data[name]);
-    }
-    if (page.sources.includes(data.catalog) && !page.sources.includes(data.models)) page.sources.push(data.models);
-    page.groups = Object.entries(resourceGroups[role]).filter(([, group]) => group.names.some((name) => page.sources.includes(data[name])))
+    const editorSources = (page.editors || []).flatMap((editor) => EDITOR_RESOURCES[editor].map((name) => data[name]));
+    const readSources = () => {
+      const sections = page.sections.flatMap((section) => section.sources);
+      const sources = new Set([...sections, ...(page.queries || []), ...filterSources, ...rate, ...editorSources]);
+      if (sources.has(data.catalog)) sources.add(data.models);
+      return [...sources];
+    };
+    const sources = readSources();
+    page.groups = Object.entries(resourceGroups[role]).filter(([, group]) => group.names.some((name) => sources.includes(data[name])))
       .map(([name]) => name);
-    if (account) page.sources.unshift(data.profile);
+    // A section can switch between queries, so the sources are looked up on use.
+    Object.defineProperty(page, "sources", { get: () => (account ? [data.profile, ...readSources()] : readSources()) });
     page.task = null;
   }
   return result;

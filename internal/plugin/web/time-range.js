@@ -28,8 +28,7 @@ function naturalTimeRange(mode) {
   return { from: today.toISOString(), to: now.toISOString() };
 }
 
-function selectedRange(account) {
-  const range = sharedTimeRanges[account ? "account" : "admin"];
+function selectedRange(account, range = sharedTimeRanges[account ? "account" : "admin"]) {
   if (range.mode === "custom") { return { from: range.from, to: range.to }; }
   if (range.mode === "today" || range.mode === "yesterday") { return naturalTimeRange(range.mode); }
   return recentTimeRange(range.mode);
