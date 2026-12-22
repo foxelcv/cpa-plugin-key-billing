@@ -26,8 +26,18 @@ const visitorQueries = {
   speeds: createQuery(m("visitor.output_speed")),
   models: createQuery(m("visitor.model_usage"))
 };
+// The usage page reads these while it is filtered, which leaves the other pages their unfiltered figures.
+const visitorFilteredQueries = {
+  analysis: createQuery(m("ui.analysis"), undefined, dropExpiredVisitorFilter),
+  previous: createQuery(m("visitor.previous_period"), undefined, dropExpiredVisitorFilter),
+  activity: createQuery(m("visitor.token_activity"), undefined, dropExpiredVisitorFilter),
+  speeds: createQuery(m("visitor.output_speed"), undefined, dropExpiredVisitorFilter)
+};
 
-function clearVisitorQueries() { for (const query of Object.values(visitorQueries)) query.clear(); }
+function clearVisitorQueries() {
+  for (const queries of [visitorQueries, visitorFilteredQueries])
+    for (const query of Object.values(queries)) query.clear();
+}
 
 // Signing out also empties the pages, so the next key never sees figures of the previous one.
 function resetVisitorData() {
@@ -298,7 +308,7 @@ function visitorShellChoice(options, change) { return { options, current: option
 // The four visitor pages: what each one reads, when it repaints and which shared controls it uses.
 function visitorPages() {
   const { account } = resources;
-  const { previous, failures, activity, speeds, models } = visitorQueries;
+  const { previous, failures, models } = visitorQueries;
   const analysis = analysisQueries.account, authFiles = authFilesQueries.account, aiProviders = aiProvidersQueries.account;
   const { events, errors } = pagedLists.account;
   const section = (sources, render) => ({ sources, render, displayed: null });
@@ -310,7 +320,8 @@ function visitorPages() {
       currency: true,
       autoRefresh: true,
       queries: [...usage, authFiles],
-      load: (reload) => settleLoads([readVisitorUsage(reload), readAuthFiles(true, reload)]),
+      load: (reload) =>
+        settleLoads([readVisitorUsage(visitorUsageView(), reload), readVisitorFailures(reload), readAuthFiles(true, reload)]),
       sections: [
         status,
         section([account.subscription, authFiles], renderVisitorQuota),
@@ -322,9 +333,23 @@ function visitorPages() {
       timeRange: true,
       currency: true,
       autoRefresh: true,
-      queries: [...usage, activity, speeds],
-      load: (reload) => settleLoads([readVisitorUsage(reload), readVisitorActivity(reload), readVisitorSpeeds(reload)]),
-      sections: [status, section([...usage, activity, speeds], renderVisitorUsage)]
+      filters: Object.values(VISITOR_USAGE_FILTERS),
+      load: (reload) => {
+        const view = visitorUsageView(visitorUsageFilter());
+        return settleLoads([readVisitorUsage(view, reload), readVisitorActivity(view, reload), readVisitorSpeeds(view, reload)]);
+      },
+      sections: [
+        status,
+        section([], renderVisitorUsageFilters),
+        {
+          get sources() {
+            const { analysis, previous, activity, speeds } = visitorUsageView(visitorUsageFilter());
+            return [analysis, previous, activity, speeds];
+          },
+          render: renderVisitorUsage,
+          displayed: null
+        }
+      ]
     },
     records: {
       timeRange: true,
