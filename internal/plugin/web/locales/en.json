@@ -1046,6 +1046,7 @@
   "visitor.cached_value": "Cached {v0}%",
   "visitor.no_records": "No matching records",
   "visitor.clear_filters": "Clear filters",
+  "visitor.account_filter_expired": "The account filter expired and was cleared",
   "visitor.all_count": "All{v0}",
   "visitor.succeeded_count": "Succeeded{v0}",
   "visitor.failed_count": "Failed{v0}",

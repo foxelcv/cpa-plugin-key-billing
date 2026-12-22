@@ -5,6 +5,11 @@ const VISITOR_METRICS = {
   total_tokens: { label: m("ui.tokens"), field: "total_tokens", format: (value) => tokens(value) },
   requests: { label: m("ui.requests"), field: "requests", format: (value) => int(value) }
 };
+// Set by the rows of the usage page for this session; an active value is { value, label }.
+const VISITOR_USAGE_FILTERS = {
+  model: { id: "usage-model", label: m("ui.model") },
+  credential: { id: "usage-credential", label: m("visitor.account") }
+};
 // The picked bucket's start time, which outlasts a refresh of a rolling range.
 let visitorTrendPick = null;
 let visitorTrendTable = false;
@@ -14,23 +19,50 @@ function visitorMetric() {
   return Object.hasOwn(VISITOR_METRICS, metric) ? metric : "total_cost";
 }
 
-function visitorSelection() { return analysisRequest(true).selection; }
-
-function readVisitorUsage(reload) {
-  return settleLoads([readAnalysis(true, reload), readPreviousAnalysis(reload), readVisitorFailures(reload)]);
+function visitorUsageFilter() {
+  const values = Object.entries(VISITOR_USAGE_FILTERS).map(([name, filter]) => [name, filterValue(true, filter).value]);
+  return Object.fromEntries(values.filter(([, value]) => value));
 }
 
+function visitorUsageView(filter = {}) {
+  const queries = Object.keys(filter).length ? visitorFilteredQueries : { analysis: analysisQueries.account, ...visitorQueries };
+  return { ...queries, filter };
+}
+
+function setVisitorUsageFilter(name, value) {
+  filterValues.account.set(VISITOR_USAGE_FILTERS[name].id, value);
+  for (const query of Object.values(visitorFilteredQueries)) query.clear();
+  if (currentTab === "usage") refilterPage();
+}
+
+// The pressed row or chip is replaced, so the focus moves to a remaining chip or the range beside them.
+function pickVisitorUsageFilter(name, value) {
+  setVisitorUsageFilter(name, value);
+  ($("visitor-usage-filters").querySelector("button") || $("time-range-trigger")).focus({ preventScroll: true });
+}
+
+function dropExpiredVisitorFilter(error) {
+  if (error.payload?.error?.code !== "expired_filter") return false;
+  notify(m("visitor.account_filter_expired"), "warning");
+  // The unfiltered figures may still offer the expired account.
+  analysisQueries.account.clear();
+  setVisitorUsageFilter("credential", "");
+  return true;
+}
+
+function readVisitorUsage(view, reload) { return settleLoads([readAnalysis(true, reload, view), readPreviousAnalysis(view, reload)]); }
+
 // A natural day compares with the same hours a day earlier, a rolling range with the one before it.
-function readPreviousAnalysis(reload) {
-  const { usage, selection } = analysisRequest(true);
-  const query = visitorQueries.previous;
+function readPreviousAnalysis(view, reload) {
+  const { usage, selection } = analysisRequest(true, view);
+  const query = view.previous;
   return query.read(
     selection,
     () => {
       const from = Date.parse(usage.from), to = Date.parse(usage.to);
       const shift = ["today", "yesterday"].includes(sharedTimeRanges.account.mode) ? VISITOR_DAY_MS : to - from;
       const range = { from: new Date(from - shift).toISOString(), to: new Date(to - shift).toISOString() };
-      return accountAPI("/analysis?" + new URLSearchParams(range));
+      return accountAPI("/analysis?" + new URLSearchParams({ ...view.filter, ...range }));
     },
     visitorStale(query, reload)
   );
@@ -41,16 +73,15 @@ function readVisitorFailures(reload) {
   return visitorQueries.failures.read(selection, () => accountAPI("/errors?" + new URLSearchParams({ ...usage, limit: 1 })), reload);
 }
 
-function readVisitorActivity(reload) {
-  const query = visitorQueries.activity;
+function readVisitorActivity({ activity: query, filter }, reload) {
   const today = new Date().setHours(0, 0, 0, 0);
   return query.read(
-    String(today),
+    JSON.stringify([today, filter]),
     async () => {
       const from = new Date(today);
       from.setDate(from.getDate() - ((from.getDay() + 6) % 7) - (VISITOR_ACTIVITY_WEEKS - 1) * 7);
       const range = { from: from.toISOString(), to: new Date().toISOString() };
-      const { trends } = await accountAPI("/analysis?" + new URLSearchParams(range));
+      const { trends } = await accountAPI("/analysis?" + new URLSearchParams({ ...filter, ...range }));
       const series = usageTrendSeries(trends, true);
       const totals = new Map(series.times.map((time, index) => [time, series.total_tokens[index]]));
       const days = [];
@@ -62,18 +93,20 @@ function readVisitorActivity(reload) {
   );
 }
 
-async function readVisitorSpeeds(reload) {
-  await readAnalysis(true, false);
-  const analysis = analysisQueries.account.value;
+async function readVisitorSpeeds(view, reload) {
+  await readAnalysis(true, false, view);
+  const analysis = view.analysis.value;
   if (!analysis) return;
-  const query = visitorQueries.speeds;
+  const query = view.speeds;
   const models = speedModelRows(analysis).slice(0, VISITOR_SPEED_MODELS);
+  const selection = JSON.stringify([view.analysis.key, models.map((row) => row.key)]);
   await query.read(
-    JSON.stringify([analysisQueries.account.key, models.map((row) => row.key)]),
+    selection,
     async () => {
       const rows = [];
-      // The endpoint answers for one model, so the reads take turns.
+      // The endpoint answers for one model, so the reads take turns until the selection changes.
       for (const { key } of models) {
+        if (query.key !== selection) throw new StaleRequestError();
         const params = new URLSearchParams({ ...analysis.usage_query, model: key });
         const speed = await accountAPI("/analysis/speed?" + params);
         if (speed.summary?.samples) rows.push({ model: key, ...speed });
@@ -107,23 +140,57 @@ function renderVisitorSummary() {
   const { account: query } = analysisQueries;
   if (visitorPending(target, [query], [110, 300])) return;
   if (!query.value.summary.requests) return target.replaceChildren(visitorEmpty(m("ui.no_billing_records_yet")));
+  const view = visitorUsageView();
   target.replaceChildren(
-    renderVisitorKpis(renderVisitorSummary),
-    renderVisitorTrend(renderVisitorSummary),
-    el("div", { class: "visitor-columns" }, renderVisitorRanking("models", 5), renderVisitorErrorTypes(5))
+    renderVisitorKpis(view, renderVisitorSummary),
+    renderVisitorTrend(view, { redraw: renderVisitorSummary }),
+    el("div", { class: "visitor-columns" }, renderVisitorRanking(5), renderVisitorErrorTypes(5))
   );
 }
 
 function renderVisitorUsage() {
   const target = $("visitor-usage");
-  const { account: query } = analysisQueries;
-  if (visitorPending(target, [query], [110, 300, 260])) return;
-  if (!query.value.summary.requests) return target.replaceChildren(visitorEmpty(m("ui.no_billing_records_yet")));
+  const view = visitorUsageView(visitorUsageFilter());
+  const { value } = view.analysis;
+  if (visitorPending(target, [view.analysis], [110, 300, 260])) return;
+  if (!value.summary.requests) {
+    const filtered = Object.keys(view.filter).length > 0;
+    return target.replaceChildren(visitorEmpty(filtered ? m("visitor.no_records") : m("ui.no_billing_records_yet")));
+  }
   target.replaceChildren(
-    renderVisitorKpis(renderVisitorUsage),
-    renderVisitorTrend(renderVisitorUsage, { detailed: true }),
-    el("div", { class: "visitor-columns" }, renderVisitorDistribution(), renderVisitorTokens()),
-    el("div", { class: "visitor-columns" }, renderVisitorActivity(), renderVisitorSpeeds())
+    renderVisitorKpis(view, renderVisitorUsage),
+    renderVisitorTrend(view, { redraw: renderVisitorUsage, detailed: true }),
+    el("div", { class: "visitor-columns" }, renderVisitorDistribution(view), renderVisitorTokens(view)),
+    el("div", { class: "visitor-columns" }, renderVisitorActivity(view), renderVisitorSpeeds(view))
+  );
+}
+
+function renderVisitorUsageFilters() {
+  const active = Object.entries(VISITOR_USAGE_FILTERS).filter(([, filter]) => filterActive(true, filter));
+  $("visitor-usage-filters").replaceChildren(
+    ...active.map(([name, filter]) => {
+      const { label } = filterValue(true, filter);
+      return el(
+        "span",
+        { class: "filter-chip" },
+        el(
+          "span",
+          { class: "filter-chip-body" },
+          el("span", { class: "filter-chip-label" }, filter.label),
+          el("span", { class: "filter-chip-value" }, name === "credential" ? maskedLabelText(label) : label)
+        ),
+        el(
+          "button",
+          {
+            type: "button",
+            class: "icon-action filter-chip-remove",
+            "aria-label": m("ui.remove_filter_value", { v0: filter.label }),
+            onclick: () => pickVisitorUsageFilter(name, "")
+          },
+          actionIcon("x")
+        )
+      );
+    })
   );
 }
 
@@ -133,11 +200,11 @@ function visitorChange(current, previous) {
   return (change < 0 ? "−" : "+") + Math.abs(change).toFixed(Math.abs(change) < 10 ? 1 : 0) + "%";
 }
 
-function renderVisitorKpis(redraw) {
-  const { summary } = analysisQueries.account.value;
-  const previous = visitorQueries.previous.value?.summary;
+function renderVisitorKpis(view, redraw) {
+  const { summary } = view.analysis.value;
+  const previous = view.previous.value?.summary;
   const selected = visitorMetric();
-  const totals = (view) => ({ ...view, total_cost: view.cost.total_usd });
+  const totals = (usage) => ({ ...usage, total_cost: usage.cost.total_usd });
   const now = totals(summary), before = previous && totals(previous);
   const kpi = (label, value, caption, attrs) =>
     el(
@@ -166,20 +233,20 @@ function renderVisitorKpis(redraw) {
       )
     ),
     kpi(m("ui.failed"), int(summary.failed), m("visitor.success_rate_value", { v0: Number(summary.success_rate || 0).toFixed(1) + "%" }), {
-      onclick: () => openVisitorRecords({ result: "true" })
+      onclick: () => openVisitorRecords({ ...view.filter, result: "true" })
     })
   );
 }
 
-function renderVisitorTrend(redraw, { detailed = false } = {}) {
-  const analysis = analysisQueries.account.value;
+// Without a redraw the bars show their values but cannot be picked.
+function renderVisitorTrend({ analysis: { value: analysis }, filter }, { redraw, detailed = false }) {
   const chargedIn = analysis.summary.cost.charged_in;
   const { label, format } = VISITOR_METRICS[visitorMetric()];
   const { daily, points } = visitorTrendPoints(analysis);
   const show = (value) => format(value, chargedIn);
   const title = m("ui.value_trend", { v0: label });
   if (!points.some((point) => point.requests)) return visitorEmpty(m("ui.no_trend_data_in_this_time_range"));
-  const selected = points.findIndex((point) => point.time === visitorTrendPick);
+  const selected = redraw ? points.findIndex((point) => point.time === visitorTrendPick) : -1;
   const picked = points[selected];
   const average = points.reduce((sum, point) => sum + point.value, 0) / points.length;
   const pick = (index, focus) => {
@@ -207,7 +274,7 @@ function renderVisitorTrend(redraw, { detailed = false } = {}) {
         format: show,
         average: true,
         selected,
-        onSelect: pick,
+        onSelect: redraw && pick,
         onRange: (first, last) => {
           visitorTrendPick = null;
           guard(() => applyTimeRange(records(first, last)));
@@ -228,7 +295,7 @@ function renderVisitorTrend(redraw, { detailed = false } = {}) {
               class: "link",
               onclick: () => {
                 visitorTrendPick = null;
-                openVisitorRecords({ range: records(selected, selected) });
+                openVisitorRecords({ ...filter, range: records(selected, selected) });
               }
             },
             m("visitor.view_records")
@@ -268,30 +335,43 @@ function visitorTable(headers, rows, className = "") {
   );
 }
 
-function visitorRankingRows(dimension, limit = Infinity) {
-  const analysis = analysisQueries.account.value;
+// action(value, label) returns the button properties of a row that names a filter; the other rows are plain text.
+function visitorRankingRows(analysis, dimension, action, limit = Infinity) {
   const { field, format } = VISITOR_METRICS[visitorMetric()];
   const rows = [...analysis.usage_distribution[dimension]].sort((a, b) => b[field] - a[field]);
   const total = rows.reduce((sum, row) => sum + row[field], 0);
   const peak = rows[0]?.[field] || 1;
+  // Accounts whose masked names are the same are told apart as in the record filters.
+  const named = rows.filter((row) => dimension === "credentials" && row.key && row.filter);
+  const names = new Map(
+    disambiguateCredentialOptions(named.map((row) => ({ value: row.filter, label: row.label || row.key }))).map((option) => [
+      option.value,
+      option.label
+    ])
+  );
   return rows.slice(0, limit).map((row) => {
-    const unknown = m(dimension === "models" ? "ui.unknown_model" : "ui.unknown_credential");
-    const name = !row.key ? unknown : dimension === "models" ? row.key : maskedLabelText(row.label || row.key);
-    const filter = !row.key ? null : dimension === "models" ? { model: row.key } : row.filter && { credential: row.filter };
+    const byModel = dimension === "models";
+    const label = byModel ? row.key : names.get(row.filter) || row.label || row.key;
+    const filter = byModel ? row.key : row.key && row.filter;
     return visitorBarRow({
-      name,
+      name: !row.key ? m(byModel ? "ui.unknown_model" : "ui.unknown_credential") : byModel ? label : maskedLabelText(label),
       value: format(row[field], row.charged_in),
       share: visitorShare(row[field], total),
       width: (row[field] * 100) / peak,
-      onclick: filter && (() => openVisitorRecords(filter))
+      ...(filter && action(filter, label))
     });
   });
 }
 
-function visitorBarRow({ name, value, share, width, onclick }) {
+function visitorBarRow({ name, value, share, width, pressed, onclick }) {
   return el(
     onclick ? "button" : "div",
-    { type: onclick ? "button" : null, class: "visitor-tile visitor-bar-row", onclick },
+    {
+      type: onclick ? "button" : null,
+      class: "visitor-tile visitor-bar-row",
+      "aria-pressed": pressed == null ? null : String(pressed),
+      onclick
+    },
     el("span", { class: "visitor-bar-name" }, name),
     el("b", {}, value),
     el("span", { class: "visitor-bar-share" }, share),
@@ -299,8 +379,9 @@ function visitorBarRow({ name, value, share, width, onclick }) {
   );
 }
 
-function renderVisitorRanking(dimension, limit) {
-  const rows = visitorRankingRows(dimension, limit);
+function renderVisitorRanking(limit) {
+  const action = (model) => ({ onclick: () => openVisitorRecords({ model }) });
+  const rows = visitorRankingRows(analysisQueries.account.value, "models", action, limit);
   return visitorCard(m("visitor.model_ranking"), {
     extra: visitorNote(VISITOR_METRICS[visitorMetric()].label),
     bodyClass: "rows",
@@ -308,10 +389,14 @@ function renderVisitorRanking(dimension, limit) {
   });
 }
 
-function renderVisitorDistribution() {
+function renderVisitorDistribution(view) {
   const labels = { models: m("ui.model"), credentials: m("visitor.account") };
   const dimension = labels[visitorChoice("dimension", "models")] ? visitorChoice("dimension", "models") : "models";
-  const rows = visitorRankingRows(dimension);
+  const name = dimension === "models" ? "model" : "credential";
+  const rows = visitorRankingRows(view.analysis.value, dimension, (value, label) => {
+    const pressed = value === view.filter[name];
+    return { pressed, onclick: () => pickVisitorUsageFilter(name, pressed ? "" : { value, label }) };
+  });
   const card = visitorCard(m("visitor.value_distribution", { v0: VISITOR_METRICS[visitorMetric()].label }), {
     extra: segmentedControl(
       m("ui.distribution_dimension"),
@@ -319,7 +404,7 @@ function renderVisitorDistribution() {
       dimension,
       (value) => {
         setVisitorChoice("dimension", value);
-        card.replaceWith(renderVisitorDistribution());
+        card.replaceWith(renderVisitorDistribution(view));
       }
     ),
     bodyClass: "rows",
@@ -361,8 +446,8 @@ function renderVisitorErrorTypes(limit) {
   });
 }
 
-function renderVisitorTokens() {
-  const { summary } = analysisQueries.account.value;
+function renderVisitorTokens(view) {
+  const { summary } = view.analysis.value;
   const { cost } = summary;
   const uncached = Math.max(0, summary.input_tokens - summary.cache_read_tokens - summary.cache_write_tokens);
   const rows = [
@@ -388,8 +473,8 @@ function renderVisitorTokens() {
   });
 }
 
-function renderVisitorActivity() {
-  const query = visitorQueries.activity;
+function renderVisitorActivity(view) {
+  const query = view.activity;
   const mode = visitorChoice("activity", "day");
   const card = visitorCard([m("visitor.token_activity"), visitorNote(m("visitor.weeks", { count: VISITOR_ACTIVITY_WEEKS }))], {
     extra: segmentedControl(
@@ -402,7 +487,7 @@ function renderVisitorActivity() {
       mode,
       (value) => {
         setVisitorChoice("activity", value);
-        card.replaceWith(renderVisitorActivity());
+        card.replaceWith(renderVisitorActivity(view));
       }
     ),
     body: query.value
@@ -428,8 +513,8 @@ function renderVisitorPeaks(days) {
   );
 }
 
-function renderVisitorSpeeds() {
-  const query = visitorQueries.speeds;
+function renderVisitorSpeeds(view) {
+  const query = view.speeds;
   const rows = query.value || [];
   const chosen = visitorChoice("speed-model", "");
   const peak = Math.max(1, ...rows.map((row) => row.summary.p90));
@@ -450,7 +535,7 @@ function renderVisitorSpeeds() {
                 "aria-expanded": String(open),
                 onclick: () => {
                   setVisitorChoice("speed-model", open ? "" : model);
-                  card.replaceWith(renderVisitorSpeeds());
+                  card.replaceWith(renderVisitorSpeeds(view));
                 }
               },
               el("span", { class: "visitor-bar-name" }, model),

@@ -77,6 +77,7 @@ type RequestEventQuery struct {
 	KeyScopeEmpty  bool
 	Model          string
 	Credential     string
+	AuthIndex      string
 	Executor       string
 	Provider       string
 	Failed         *bool

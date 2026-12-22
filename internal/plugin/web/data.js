@@ -71,7 +71,8 @@ const resourceGroups = {
 const EDITOR_RESOURCES = { plan: ["keys", "plans"], route: ["keys", "routes", "credentials", "models"] };
 
 // A query caches one selection until the selection or session changes; elapsed time never invalidates it.
-function createQuery(label, receive = (value) => value) {
+// recover(error) returns true once it has replaced the selection that failed.
+function createQuery(label, receive = (value) => value, recover = () => false) {
   const query = {
     label,
     value: null,
@@ -101,6 +102,7 @@ function createQuery(label, receive = (value) => value) {
         .catch((error) => {
           if (query.request !== request) throw new StaleRequestError();
           if (error instanceof AuthError || error instanceof StaleRequestError) throw error;
+          if (recover(error)) throw new StaleRequestError();
           query.error = error.message || String(error);
           return query.value;
         })

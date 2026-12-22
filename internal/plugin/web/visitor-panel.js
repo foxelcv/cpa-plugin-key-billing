@@ -15,6 +15,10 @@ function openVisitorRequest(entry) {
   showVisitorPanel();
 }
 
+function visitorPanelView() {
+  return { ...visitorPanelQueries, filter: { account_id: visitorPanel.account }, range: { mode: VISITOR_USAGE_MODE } };
+}
+
 function openVisitorAccount(account) {
   const back = $("visitor-panel").open && visitorPanel.kind === "request" ? visitorPanel.entry : visitorPanel.back;
   Object.assign(visitorPanel, {
@@ -25,9 +29,10 @@ function openVisitorAccount(account) {
     day: null,
     error: ""
   });
+  // Starting the reads first drops the previous account's figures before anything is shown.
+  guard(loadVisitorPanel);
   renderVisitorAccountPanel(true);
   showVisitorPanel();
-  guard(loadVisitorAccount);
   const file = visitorPanelFile();
   // Manual resets are only known after a quota query.
   if (
@@ -37,6 +42,14 @@ function openVisitorAccount(account) {
 }
 
 function visitorPanelFile() { return authFilesQueries.account.value?.find((file) => file.account_id === visitorPanel.account); }
+
+function loadVisitorPanel() { return settleLoads([loadVisitorAccount(), loadVisitorPanelUsage()]); }
+
+function loadVisitorPanelUsage() {
+  const view = visitorPanelView();
+  const reads = [readAnalysis(true, visitorStale(view.analysis, true), view), readVisitorActivity(view, true)];
+  return settleLoads(reads.map((read) => read.then(() => renderVisitorAccountPanel())));
+}
 
 async function loadVisitorAccount() {
   const ticket = ++visitorPanel.ticket;
@@ -74,7 +87,9 @@ function renderVisitorAccountPanel(opening = false) {
   if (visitorPanel.kind !== "account" || !(opening || $("visitor-panel").open)) return;
   const file = visitorPanelFile();
   if (!file) return closeVisitorPanel();
-  const { history, error } = visitorPanel;
+  const { history } = visitorPanel;
+  const view = visitorPanelView();
+  const errors = [...new Set([visitorPanel.error, view.analysis.error, view.activity.error].map(String).filter(Boolean))].join("\n");
   const account = visitorAccounts().find((item) => item.file === file);
   const quotas = account.windows;
   const names = [
@@ -91,9 +106,11 @@ function renderVisitorAccountPanel(opening = false) {
     masked: true,
     pills: others.length > 1 && others.map(({ file: other }) => renderVisitorPanelPill(other, file)),
     body: [
-      error && notice(error, "error", el("button", { type: "button", onclick: () => guard(loadVisitorAccount) }, m("ui.retry"))),
+      errors && notice(errors, "error", el("button", { type: "button", onclick: () => guard(loadVisitorPanel) }, m("ui.retry"))),
       el("div", { class: "visitor-sheet-columns" }, renderVisitorPanelQuota(account, names), renderVisitorPanelPlan(account)),
       renderVisitorPanelUsage(),
+      renderVisitorPanelTrend(view),
+      renderVisitorActivity(view),
       renderVisitorPanelPeriods(),
       renderVisitorPanelModels(file),
       renderVisitorPanelResets(file)
@@ -240,6 +257,14 @@ function renderVisitorPanelUsage() {
         caption: month?.requests > 0 && m("visitor.success_rate_value", { v0: month.successRate })
       })
     ]
+  });
+}
+
+function renderVisitorPanelTrend(view) {
+  const { value, error } = view.analysis;
+  if (value) return renderVisitorTrend(view, { detailed: true });
+  return visitorCard(m("ui.value_trend", { v0: VISITOR_METRICS[visitorMetric()].label }), {
+    body: el("div", { class: "visitor-cell visitor-none" }, error ? m("ui.failed_to_load_data") : m("ui.loading"))
   });
 }
 

@@ -1046,6 +1046,7 @@
   "visitor.cached_value": "缓存 {v0}%",
   "visitor.no_records": "无匹配记录",
   "visitor.clear_filters": "清除筛选",
+  "visitor.account_filter_expired": "账号筛选已失效，已自动清除",
   "visitor.all_count": "全部{v0}",
   "visitor.succeeded_count": "成功{v0}",
   "visitor.failed_count": "失败{v0}",

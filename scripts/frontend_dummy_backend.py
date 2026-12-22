@@ -1356,6 +1356,28 @@ def credential_filter_token(scope, credential):
     payload = "filter:v1\0credential\0" + scope + "\0" + credential
     return hashlib.sha256(payload.encode()).hexdigest()
 
+
+class ViewError(Exception):
+    def __init__(self, status, code, message):
+        super().__init__(message)
+        self.status, self.code = status, code
+
+
+def selected_credential(query, scope):
+    """Finds the credential a filter token names in all of the scope's requests, so a filter outlives the time range."""
+    token = query.get("credential", [""])[0].strip()
+    if not token:
+        return ""
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", token):
+        raise ViewError(400, "invalid_filter", "Invalid credential filter; refresh the page")
+    for credential in {entry["credential"] for entry in REQUEST_EVENTS if not scope or entry["scope"] == scope}:
+        if credential_filter_token(scope, credential) == token:
+            if not credential.strip():
+                raise ViewError(400, "invalid_filter", "Invalid credential filter; refresh the page")
+            return credential
+    raise ViewError(400, "expired_filter", "Credential filter expired; refresh the page")
+
+
 def credential_filter_options(scope, credentials):
     return [{"value": credential_filter_token(scope, credential), "label": visitor_credential_label(scope, credential) if scope else credential}
             for credential in credentials]
@@ -1364,8 +1386,8 @@ def credential_filter_options(scope, credentials):
 def count_event_filters(filter_options, rows, query, scope="", errors=False):
     selected = {
         "key": selected_scope(query, scope),
-        "model": query.get("model", [""])[0] or None,
-        "credential": query.get("credential", [""])[0] or None,
+        "model": query.get("model", [""])[0].strip() or None,
+        "credential": query.get("credential", [""])[0].strip() or None,
         "provider": query.get("provider", [""])[0] or None,
         "executor": query.get("executor", [""])[0] or None,
     }
@@ -1408,8 +1430,8 @@ def event_snapshot(query):
 def request_event_view(query, scope=""):
     snapshot = event_snapshot(query)
     selected_key = selected_scope(query, scope)
-    selected_model = query.get("model", [""])[0]
-    selected_credential = query.get("credential", [""])[0]
+    selected_model = query.get("model", [""])[0].strip()
+    credential = selected_credential(query, scope)
     selected_provider = query.get("provider", [""])[0]
     selected_executor = query.get("executor", [""])[0]
     selected_failed = query.get("failed", [""])[0]
@@ -1426,9 +1448,6 @@ def request_event_view(query, scope=""):
         "providers": sorted({entry.get("provider", "") for entry in time_matched} - {""}, key=str.lower),
         "executors": sorted({entry.get("executor_type", "") for entry in time_matched} - {""}, key=str.lower),
     }
-    if selected_credential:
-        selected_credential = next((credential for credential in credential_values
-                                if credential_filter_token(scope, credential) == selected_credential), "\0")
     counts = {"all": 0, "normal": 0, "failed": 0}
     matched = []
     for entry in time_matched:
@@ -1436,7 +1455,7 @@ def request_event_view(query, scope=""):
             continue
         if selected_model and (entry.get("billing_model") or entry.get("upstream_model")) != selected_model:
             continue
-        if selected_credential and entry.get("credential") != selected_credential:
+        if credential and entry.get("credential") != credential:
             continue
         if selected_provider and entry.get("provider") != selected_provider:
             continue
@@ -1525,12 +1544,6 @@ VISITOR_ACCOUNT_PATHS = {f"{RESOURCE_BASE}/{path}" for path in (
 EMAIL_TOKEN = re.compile(r"(?:[^\W_]|[._%+\-])+@(?:[^\W_]|-)+(?:\.(?:[^\W_]|-)+)*")
 
 
-class VisitorError(Exception):
-    def __init__(self, status, code, message):
-        super().__init__(message)
-        self.status, self.code = status, code
-
-
 def pick(row, fields):
     return {field: row[field] for field in fields if field in row}
 
@@ -1608,19 +1621,20 @@ def visitor_auth_file_views(index, query):
 def visitor_account(index, query):
     """Finds an account among those the key may use; one it may not use is as unknown as one that does not exist."""
     account_id = query.get("account_id", [""])[0]
-    if not re.fullmatch(r"[0-9a-f]{64}", account_id):
-        raise VisitorError(400, "invalid", "account_id is missing or malformed")
+    selectors = ("auth_index", "credential_ref", "provider")
+    if any(name in query for name in selectors) or not re.fullmatch(r"[0-9a-fA-F]{64}", account_id):
+        raise ViewError(400, "invalid", "Invalid auth file identifier")
     scope = LIVE_KEYS[index]["scope"]
     auth_file = next((item for item in account_auth_files(index) if visitor_account_id(scope, item["auth_index"]) == account_id), None)
     if auth_file is None:
-        raise VisitorError(404, "not_found", "Account not found")
+        raise ViewError(404, "not_found", "Account not found")
     return auth_file
 
 
 def visitor_enabled_account(index, query):
     auth_file = visitor_account(index, query)
     if auth_file["disabled"]:
-        raise VisitorError(422, "disabled", "Account is disabled")
+        raise ViewError(422, "disabled", "Account is disabled")
     return auth_file
 
 
@@ -1869,17 +1883,14 @@ def error_view(query, scope=""):
     rows.sort(key=lambda entry: (entry["at"], int(entry["id"])), reverse=True)
     selected = {
         "api_key": selected_scope(query, scope),
-        "model": query.get("model", [""])[0],
-        "credential": query.get("credential", [""])[0],
+        "model": query.get("model", [""])[0].strip(),
+        "credential": selected_credential(query, scope),
         "provider": query.get("provider", [""])[0],
         "executor": query.get("executor", [""])[0],
         "status_code": query.get("status_code", [""])[0],
         "error_type": query.get("error_type", [""])[0],
     }
     credential_values = sorted({entry["credential"] for entry in rows})
-    if selected["credential"]:
-        selected["credential"] = next((credential for credential in credential_values
-                                   if credential_filter_token(scope, credential) == selected["credential"]), "\0")
     filtered = []
     counts = {}
     empty_type = query.get("error_type_empty", [""])[0] == "true"
@@ -1923,10 +1934,24 @@ def error_view(query, scope=""):
     return result
 
 
-def analysis_rows(query, scope):
-    rows = filter_event_time([entry for entry in REQUEST_EVENTS if not scope or entry["scope"] == scope], query)
-    selected = selected_scope(query, scope)
-    return rows if selected is None else [entry for entry in rows if entry["scope"] == selected]
+def analysis_rows(query, scope, auth_index=""):
+    selected = {
+        "scope": scope or selected_scope(query, scope),
+        "billing_model": query.get("model", [""])[0].strip() or None,
+        "credential": selected_credential(query, scope) or None,
+        "auth_index": auth_index or None,
+    }
+    return [entry for entry in filter_event_time(REQUEST_EVENTS, query)
+            if all(value is None or entry[field] == value for field, value in selected.items())]
+
+
+def visitor_analysis_account(index, query):
+    """The account an analysis is narrowed to, which cannot be combined with a credential filter."""
+    if "account_id" not in query:
+        return ""
+    if query.get("credential", [""])[0].strip():
+        raise ViewError(400, "invalid", "Invalid auth file identifier")
+    return visitor_account(index, query)["auth_index"]
 
 
 def query_range(query):
@@ -1965,8 +1990,8 @@ def trend_index(starts, entry):
     return bisect.bisect_right(starts, datetime.fromisoformat(entry["at"].replace("Z", "+00:00"))) - 1
 
 
-def analysis_view(query, scope=""):
-    rows = analysis_rows(query, scope)
+def analysis_view(query, scope="", auth_index=""):
+    rows = analysis_rows(query, scope, auth_index)
     selected = selected_scope(query, scope)
 
     def distribution(field, label_field=None, unknown="未知"):
@@ -2107,10 +2132,11 @@ def speed_stats(values):
             "p75": quantile(0.75), "p90": quantile(0.9)}
 
 
-def analysis_speed_view(query, scope=""):
-    model = query.get("model", [""])[0].strip()
-    rows = [entry for entry in analysis_rows(query, scope)
-            if entry["billing_model"] == model and not entry["failed"] and entry["accounting_quality"] == "complete"
+def analysis_speed_view(query, scope="", auth_index=""):
+    if not query.get("model", [""])[0].strip():
+        raise ViewError(400, "invalid", "Model ID is required")
+    rows = [entry for entry in analysis_rows(query, scope, auth_index)
+            if not entry["failed"] and entry["accounting_quality"] == "complete"
             and entry["cost"]["billed_output_tokens"] > 0 and entry["latency_ms"] > 0]
     starts = speed_trend_starts(query)
     buckets = [[] for _ in starts]
@@ -2320,6 +2346,12 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        try:
+            self.send_view()
+        except ViewError as error:
+            self.send_json(error.status, {"error": {"code": error.code, "message": str(error)}})
+
+    def send_view(self):
         self.mutation_view = None
         parsed = urlparse(self.path)
         # Repeated parameters may be empty, as distribution rows name the unassigned key.
@@ -2399,9 +2431,9 @@ class Handler(BaseHTTPRequestHandler):
             elif parsed.path.endswith("/prices"):
                 self.send_json(200, model_prices(query, include_custom=False))
             elif parsed.path.endswith("/analysis"):
-                self.send_json(200, mask_emails(analysis_view(query, LIVE_KEYS[index]["scope"])))
+                self.send_json(200, mask_emails(analysis_view(query, LIVE_KEYS[index]["scope"], visitor_analysis_account(index, query))))
             elif parsed.path.endswith("/analysis/speed"):
-                self.send_json(200, analysis_speed_view(query, LIVE_KEYS[index]["scope"]))
+                self.send_json(200, analysis_speed_view(query, LIVE_KEYS[index]["scope"], visitor_analysis_account(index, query)))
             elif parsed.path.endswith("/errors"):
                 self.send_json(200, mask_emails(error_view(query, LIVE_KEYS[index]["scope"])))
             elif parsed.path.endswith("/ai-providers"):
@@ -2422,30 +2454,26 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_visitor_account(self, parsed, query, index):
         path = parsed.path.removeprefix(RESOURCE_BASE)
-        try:
-            if any(name in query for name in ("auth_index", "credential_ref", "provider")):
-                raise VisitorError(400, "invalid", "This parameter is not available to API keys")
-            if path == "/auth-files":
-                payload = {"files": visitor_auth_file_views(index, query)}
-            elif path == "/auth-files/quota":
-                payload = visitor_auth_file_quota(index, query)
-            elif path == "/auth-files/history":
-                payload = visitor_auth_file_history(index, query)
-            elif path == "/usage/models":
-                payload = visitor_usage_models(index, query)
-            elif not self.allow_api_key_quota_reset:
-                raise VisitorError(403, "forbidden", "Quota resets are disabled for API key users")
-            else:
-                auth_file = visitor_enabled_account(index, query)
-                # The page knows the masked name, which stands for the account's own.
-                if query.get("auth_name") == [mask_emails(auth_file["name"])]:
-                    query["auth_name"] = [auth_file["name"]]
-                self.reset_auth_quota({**query, "auth_index": [auth_file["auth_index"]]}, [auth_file])
-                return
-        except VisitorError as error:
-            self.send_json(error.status, {"error": {"code": error.code, "message": str(error)}})
+        if any(name in query for name in ("auth_index", "credential_ref", "provider")):
+            raise ViewError(400, "invalid", "This parameter is not available to API keys")
+        if path == "/auth-files":
+            payload = {"files": visitor_auth_file_views(index, query)}
+        elif path == "/auth-files/quota":
+            payload = visitor_auth_file_quota(index, query)
+        elif path == "/auth-files/history":
+            payload = visitor_auth_file_history(index, query)
+        elif path == "/usage/models":
+            payload = visitor_usage_models(index, query)
+        elif not self.allow_api_key_quota_reset:
+            raise ViewError(403, "forbidden", "Quota resets are disabled for API key users")
         else:
-            self.send_json(200, mask_emails(payload))
+            auth_file = visitor_enabled_account(index, query)
+            # The page knows the masked name, which stands for the account's own.
+            if query.get("auth_name") == [mask_emails(auth_file["name"])]:
+                query["auth_name"] = [auth_file["name"]]
+            self.reset_auth_quota({**query, "auth_index": [auth_file["auth_index"]]}, [auth_file])
+            return
+        self.send_json(200, mask_emails(payload))
 
     def reset_auth_quota(self, query, files):
         auth_index = query.get("auth_index", [""])[0]

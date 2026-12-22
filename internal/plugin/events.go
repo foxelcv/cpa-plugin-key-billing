@@ -40,23 +40,9 @@ func (a *App) listRequestEvents(req ManagementRequest, access viewAccess) Manage
 		return viewErrorResponse(access, errQuery)
 	}
 	if query.Credential != "" {
-		if !validCredentialFilterToken(query.Credential) {
-			return viewJSONError(access, http.StatusBadRequest, "invalid_filter", "Invalid credential filter; refresh the page")
-		}
-		probe, err := a.store.RequestEvents(billing.RequestEventQuery{
-			Scope: access.Scope, From: query.From, To: query.To, SnapshotID: query.SnapshotID, IncludeFilters: true, Limit: 1,
-		})
-		if err != nil {
-			return viewErrorResponse(access, err)
-		}
-		query.SnapshotID = &probe.SnapshotID
-		if probe.Filters == nil {
-			return viewJSONError(access, http.StatusBadRequest, "expired_filter", "Credential filter expired; refresh the page")
-		}
-		var found bool
-		query.Credential, found = resolveCredentialFilter(access.Scope, query.Credential, probe.Filters.Credentials)
-		if !found {
-			return viewJSONError(access, http.StatusBadRequest, "expired_filter", "Credential filter expired; refresh the page")
+		var failure ManagementResponse
+		if query.Credential, failure = a.resolveCredentialFilter(access, query.Credential, query.From, query.To); query.Credential == "" {
+			return failure
 		}
 	}
 	query.IncludeFilters = query.Offset == 0
@@ -98,23 +84,9 @@ func (a *App) listRequestErrors(req ManagementRequest, access viewAccess) Manage
 		return viewErrorResponse(access, err)
 	}
 	if query.Credential != "" {
-		if !validCredentialFilterToken(query.Credential) {
-			return viewJSONError(access, http.StatusBadRequest, "invalid_filter", "Invalid credential filter; refresh the page")
-		}
-		probe, err := a.store.RequestErrors(billing.RequestErrorQuery{
-			Scope: access.Scope, From: query.From, To: query.To, SnapshotID: query.SnapshotID, IncludeFilters: true, Limit: 1,
-		})
-		if err != nil {
-			return viewErrorResponse(access, err)
-		}
-		query.SnapshotID = &probe.SnapshotID
-		if probe.Filters == nil {
-			return viewJSONError(access, http.StatusBadRequest, "expired_filter", "Credential filter expired; refresh the page")
-		}
-		var found bool
-		query.Credential, found = resolveCredentialFilter(access.Scope, query.Credential, probe.Filters.Credentials)
-		if !found {
-			return viewJSONError(access, http.StatusBadRequest, "expired_filter", "Credential filter expired; refresh the page")
+		var failure ManagementResponse
+		if query.Credential, failure = a.resolveCredentialFilter(access, query.Credential, query.From, query.To); query.Credential == "" {
+			return failure
 		}
 	}
 	query.IncludeFilters = query.Offset == 0

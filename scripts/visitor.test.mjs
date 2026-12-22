@@ -40,13 +40,13 @@ const routing = (extra) => ({ models: [], denied_models: [], credentials_restric
 function page(role = "account", answers = {}) {
   const calls = [], nodes = new Map();
   const node = () => ({
-    children: [], dataset: {}, style: {}, open: false, classList: { toggle() {}, add() {}, remove() {} },
+    children: [], dataset: {}, style: {}, open: false, classList: { toggle() {}, add() {}, remove() {}, contains: () => true },
     replaceChildren(...children) { this.children = children; }, append(...children) { this.children.push(...children); },
-    querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, setAttribute() {}, contains: () => false,
-    showModal() { this.open = true; }, close() { this.open = false; }
+    querySelector(tag) { return find(this.children, (item) => item.tag === tag)[0] || null; }, querySelectorAll: () => [], addEventListener() {}, setAttribute() {}, contains: () => false,
+    showModal() { this.open = true; }, close() { this.open = false; }, focus() { document.activeElement = this; }
   });
   const document = {
-    body: node(), documentElement: { ...node(), lang: "" }, activeElement: null, createElement: node,
+    body: node(), documentElement: { ...node(), lang: "" }, activeElement: null, createElement: node, createDocumentFragment: node,
     createTextNode: (value) => ({ value }), createTreeWalker: () => ({ currentNode: node(), nextNode: () => false }),
     getElementById: (id) => nodes.get(id) || nodes.set(id, node()).get(id), querySelector: node, querySelectorAll: () => [], addEventListener() {}
   };
@@ -60,9 +60,10 @@ function page(role = "account", answers = {}) {
     record(base, method, path) {
       calls.push(base + " " + method + " " + path);
       const answer = Object.entries(answers).find(([prefix]) => path.startsWith(prefix));
+      if (typeof answer?.[1] === "function") return Promise.resolve(path).then(answer[1]);
       return Promise.resolve(answer ? answer[1] : {});
     },
-    element: (tag, attrs, ...children) => ({ tag, attrs: attrs || {}, children: children.flat(Infinity) })
+    element: (tag, attrs, ...children) => ({ tag, attrs: attrs || {}, children: children.flat(Infinity), focus() { document.activeElement = this; } })
   });
   vm.runInContext(read("i18n.js"), context);
   const run = (code) => vm.runInContext(code, context);
@@ -72,8 +73,9 @@ function page(role = "account", answers = {}) {
   for (const code of top(["VariableDeclaration", "ClassDeclaration"])) run(code);
   run(`
     api = (method, path) => record("host", method, path.replace(ACCOUNT_BASE, "visitor:").replace(PLUGIN_BASE, "admin:"));
+    paintPage = renderPage;
     renderPage = renderToolbar = updateRefreshControls = closeHoverTooltip = refreshHoverTooltip = notify = () => {};
-    guard = async (operation) => operation();
+    guard = async (operation) => { try { await operation(); } catch (error) { if (!(error instanceof StaleRequestError)) throw error; } };
     restoreDisplaySettings("admin");
     restoreDisplaySettings("account");
     currentRole = ${JSON.stringify(role)};
@@ -83,6 +85,7 @@ function page(role = "account", answers = {}) {
   return {
     run, set, calls,
     target: (id) => document.getElementById(id),
+    focused: () => document.activeElement,
     call: (name, ...args) => { context.args = args; return run(name + "(...args)"); }
   };
 }
@@ -99,6 +102,70 @@ function find(value, match) {
   return isNode(value) ? [...(match(value) ? [value] : []), ...find(value.children, match)] : [];
 }
 const withClass = (value, name) => find(value, ({ attrs }) => String(attrs?.class || "").split(" ").includes(name));
+
+// Requests of the last three hours that every /analysis answer is counted from, so filtered figures add up.
+const TOKENS = { plus: "1".repeat(64), relay: "2".repeat(64) };
+const REQUESTS = [
+  { model: "gpt-a", credential: "plus", tokens: 100, cost: 1, age: 1 }, { model: "gpt-a", credential: "relay", tokens: 40, cost: 4, age: 2 },
+  { model: "gpt-b", credential: "plus", tokens: 7, cost: 0.5, age: 2 }, { model: "", credential: "", tokens: 1, cost: 0, age: 1 }
+];
+const LABELS = { plus: "codex · de***v@example.com", relay: "Relay · #3f9a", "": "" };
+const parameters = (call) => new URL(call.split(" ").at(-1).replace("visitor:", "http://visitor")).searchParams;
+function analysisAnswer(path) {
+  const query = parameters(path);
+  const start = new Date(query.get("from")).setMinutes(0, 0, 0), end = Date.parse(query.get("to"));
+  const hour = ({ age }) => Math.floor((Date.now() - age * HOUR - start) / HOUR);
+  const rows = REQUESTS.filter((row) => Date.now() - row.age * HOUR >= start && Date.now() - row.age * HOUR < end &&
+    (!query.get("model") || row.model === query.get("model")) && (!query.get("credential") || TOKENS[row.credential] === query.get("credential")));
+  const sum = (field, list = rows) => list.reduce((total, row) => total + (field ? row[field] : 1), 0);
+  const trend = (field) => { const hours = Array(Math.ceil((end - start) / HOUR)).fill(0); for (const row of rows) hours[hour(row)] += field ? row[field] : 1; return hours; };
+  const split = (field, extra) => [...new Set(rows.map((row) => row[field]))].map((key) => {
+    const own = rows.filter((row) => row[field] === key);
+    return { key, label: key, requests: own.length, total_tokens: sum("tokens", own), cost_usd: sum("cost", own), charged_in: "USD", ...extra?.(key) };
+  });
+  const none = trend().map(() => 0);
+  return {
+    summary: { requests: rows.length, failed: 0, success_rate: 100, total_tokens: sum("tokens"), input_tokens: sum("tokens"), output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, cache_rate: 0,
+      cost: { input_usd: sum("cost"), cache_read_usd: 0, cache_write_usd: 0, output_usd: 0, total_usd: sum("cost"), charged_in: "USD" } },
+    trends: { start: new Date(start).toISOString(), requests: trend(), total_tokens: trend("tokens"), total_cost: trend("cost"), input_tokens: trend("tokens"), output_tokens: none, cache_read_tokens: none, cache_write_tokens: none },
+    usage_distribution: { models: split("model"), credentials: split("credential", (key) => ({ key: LABELS[key], label: LABELS[key], filter: TOKENS[key] })) }
+  };
+}
+const speedAnswer = () => ({ summary: { samples: 1, p10: 1, p25: 1, p50: 1, p75: 1, p90: 1 }, trend: [] });
+const failure = (code, message) => Object.assign(new Error(message), { payload: { error: { code, message } } });
+const settled = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+// Charts and segmented controls draw into real elements, so their data stands in for them.
+function plainCharts(p) {
+  p.run(`
+    visitorBars = (points, { detail }) => element("bars", {}, points.map(detail || ((point) => point.value)));
+    visitorHeatmap = (days) => element("heatmap", {}, days.map((day) => day.value));
+    segmentedControl = (label, options, value, select) => element("segmented", { value, select });
+  `);
+}
+
+async function usagePage(answers = {}) {
+  const p = page("account", { "visitor:/analysis/speed": speedAnswer, "visitor:/analysis": analysisAnswer, ...answers });
+  plainCharts(p);
+  p.set("resources.account.subscription.value", { subscription: unbound, concurrency: { limit: 0, current: 0 } });
+  p.run(`
+    currentTab = "usage"; renderPage = paintPage; notices = []; opened = [];
+    notify = (message, kind) => { notices.push(kind + ": " + message); };
+    openVisitorRecords = (values) => { opened.push(values); };
+    refilterPage();
+  `);
+  await settled();
+  const body = () => p.target("visitor-usage").children;
+  return {
+    ...p, body,
+    chips: () => p.target("visitor-usage-filters").children,
+    rows: () => withClass(body(), "visitor-bar-row").filter(({ attrs }) => attrs["aria-expanded"] === undefined),
+    row(name) { return this.rows().find((item) => text(item).includes(name)); },
+    kpis: () => withClass(body(), "visitor-kpi").map((item) => text(item)),
+    dimension: (value) => { p.call("setVisitorChoice", "dimension", value); p.call("renderVisitorUsage"); },
+    async press(node) { p.calls.length = 0; node.attrs.onclick(); await settled(); return p.calls.map(parameters); }
+  };
+}
 
 function overview({ subscription = unbound, files = [visitorAccount()], limit = 0, current = 1, error = "" } = {}) {
   const p = page();
@@ -259,14 +326,15 @@ test("an account's usage reads as this key's next to the account's remaining quo
     label: "Weekly limit", label_message: { message_key: "backend.weekly_limit" },
     periods: [{ start: soon(-96), reset_at: soon(72), used_percent: 60, usage: none, usage_query: { account_id: ID } }]
   }] };
-  const p = page("account", { "visitor:/auth-files/history": history, "visitor:/usage/models": { models: [] } });
+  const p = page("account", { "visitor:/auth-files/history": history, "visitor:/usage/models": { models: [] }, "visitor:/analysis": analysisAnswer });
   // Fields that an older or other response might carry must not surface.
   p.set("resources.account.profile.value", { tracked: true, identity: {}, visitor_history: "full", show_auth_estimates: true });
   const file = visitorAccount({}, { quota: [weekly(40, {
     used: 60, limit: 100, currency: "USD", estimate: { used_percent: 60, used: { ...none, cost_usd: 77 }, full: { ...none, cost_usd: 128 }, own_share: 0.25 }
   })] });
   p.set("authFilesQueries.account.value", [file]);
-  p.run('currentTab = "overview"; visitorBars = (points, { detail }) => element("bars", {}, points.map(detail)); $("visitor-panel").open = true;');
+  plainCharts(p);
+  p.run('currentTab = "overview"; $("visitor-panel").open = true;');
   p.call("openVisitorAccount", ID);
   await p.run("loadVisitorAccount()");
   const body = text(p.target("visitor-panel-body").children);
@@ -314,4 +382,227 @@ test("nothing is left of the visitor history option", () => {
   const sources = scripts.map(({ source }) => source).join("\n");
   assert.doesNotMatch(sources, /visitor_history|visitor-history|show_auth_estimates|own_share|denied_credentials|provider_wide/);
   for (const catalog of Object.values(catalogs)) assert.deepEqual(Object.keys(catalog).filter((key) => key.startsWith("ui.visitor_history")), []);
+});
+
+test("a usage row filters every request of its page until its chip or a second click clears it", async () => {
+  const p = await usagePage();
+  assert.ok(p.calls.length >= 4);
+  assert.ok(!p.calls.some((call) => parameters(call).has("credential")));
+  assert.equal(p.chips().length, 0);
+  assert.equal(p.row("gpt-a").tag, "button");
+  assert.equal(p.row("gpt-a").attrs["aria-pressed"], "false");
+  assert.match(p.kpis()[0], /\$5\.50/);
+
+  let sent = await p.press(p.row("gpt-a"));
+  const spans = sent.map((query) => Math.round((Date.parse(query.get("to")) - Date.parse(query.get("from"))) / 86400000));
+  assert.equal(sent.length, 4, "the range, the period before it, the activity and one model's speed");
+  assert.ok(spans[2] > 170);
+  assert.equal(sent[1].get("to").slice(0, 16), sent[0].get("from").slice(0, 16), "the previous period");
+  assert.ok(sent.every((query) => query.get("model") === "gpt-a" && !query.has("credential")));
+  assert.match(p.kpis()[0], /\$5\.00/);
+  assert.equal(p.row("gpt-a").attrs["aria-pressed"], "true");
+  assert.match(text(p.chips()), /^Model gpt-a/);
+  const removers = () => find(p.chips(), ({ tag }) => tag === "button");
+  assert.equal(p.focused(), removers()[0], "the pressed row was replaced");
+
+  p.dimension("credentials");
+  sent = await p.press(p.row("Relay"));
+  assert.ok(sent.length === 4 && sent.every((query) => query.get("model") === "gpt-a" && query.get("credential") === TOKENS.relay));
+  assert.match(p.kpis()[0], /\$4\.00/);
+  assert.match(text(p.chips()), /Model gpt-a.*Account Relay\s+·\s+#3f9a/);
+  assert.deepEqual(removers().map(({ attrs }) => String(attrs["aria-label"])), ["Remove filter: Model", "Remove filter: Account"]);
+
+  sent = await p.press(removers()[0]);
+  assert.equal(removers().length, 1);
+  assert.equal(p.focused(), removers()[0], "the chip that is left");
+  assert.deepEqual(sent.map((query) => query.get("model")), [null, null, null, "gpt-a"], "only the speed still names a model");
+  assert.ok(sent.every((query) => query.get("credential") === TOKENS.relay));
+  sent = await p.press(p.row("Relay"));
+  assert.equal(sent.length, 0, "the unfiltered figures are still there");
+  assert.equal(p.chips().length, 0);
+  assert.equal(p.focused(), p.target("time-range-trigger"));
+  assert.match(p.kpis()[0], /\$5\.50/);
+});
+
+test("a usage filter leaves the overview alone and follows the time range", async () => {
+  const p = await usagePage();
+  const before = p.run("analysisQueries.account.value");
+  await p.press(p.row("gpt-b"));
+  p.run('sharedTimeRanges.account = { mode: "7d" }');
+  p.calls.length = 0;
+  p.run("refilterPage()");
+  await settled();
+  assert.equal(p.calls.length, 3, "all but the activity, whose span is fixed");
+  assert.ok(p.calls.every((call) => parameters(call).get("model") === "gpt-b"));
+  assert.equal(p.run("analysisQueries.account.value"), before);
+  p.run('sharedTimeRanges.account = { mode: "30d" }; currentTab = "overview"');
+  p.calls.length = 0;
+  p.run("pages.account.overview.load(false)");
+  await settled();
+  assert.ok(!p.calls.some((call) => call.includes("/analysis")), "the overview still has its figures");
+  assert.ok(p.calls.every((call) => !parameters(call).has("model")));
+  assert.match(text(p.target("visitor-summary").children), /\$5\.50/);
+  p.run('currentTab = "usage"; renderPage()');
+  assert.match(text(p.chips()), /gpt-b/, "the filter outlasts a change of pages");
+  p.run("resetRoleData('account')");
+  assert.deepEqual(plain(p.run("visitorUsageFilter()")), {});
+  assert.ok(p.run("Object.values(visitorFilteredQueries).every((query) => query.value === null)"));
+});
+
+test("filtered figures open the records behind them", async () => {
+  const p = await usagePage();
+  await p.press(p.row("gpt-a"));
+  withClass(p.body(), "visitor-kpi").at(-1).attrs.onclick();
+  assert.deepEqual(plain(p.run("opened")), [{ model: "gpt-a", result: "true" }]);
+});
+
+test("usage rows without a name or a token cannot be pressed", async () => {
+  const p = await usagePage();
+  assert.equal(p.row("Unknown").tag, "div");
+  assert.equal(p.row("Unknown").attrs["aria-pressed"], null);
+  p.dimension("credentials");
+  p.run("delete analysisQueries.account.value.usage_distribution.credentials.find((row) => row.label.startsWith('Relay')).filter; renderVisitorUsage()");
+  assert.equal(p.row("Relay").tag, "div");
+  assert.equal(p.row("codex").tag, "button");
+});
+
+test("a filter without records says so and stays clearable", async () => {
+  const p = await usagePage();
+  await p.press(p.row("gpt-a"));
+  p.run('sharedTimeRanges.account = { mode: "custom", unit: "day", from: "2026-01-01T00:00:00Z", to: "2026-01-02T00:00:00Z" }; refilterPage()');
+  await settled();
+  assert.match(text(p.body()), /No matching records/);
+  assert.equal(p.chips().length, 1);
+});
+
+test("an expired account filter clears itself once and keeps the page", async () => {
+  let expired = false;
+  const answer = (path) => {
+    if (expired && parameters(path).has("credential")) throw failure("expired_filter", "Credential filter expired; refresh the page");
+    return analysisAnswer(path);
+  };
+  const p = await usagePage({ "visitor:/analysis": answer });
+  await p.press(p.row("gpt-a"));
+  p.dimension("credentials");
+  expired = true;
+  const sent = await p.press(p.row("codex"));
+  assert.deepEqual(plain(p.run("notices")), ["warning: The account filter expired and was cleared"]);
+  assert.equal(p.chips().length, 1);
+  assert.equal(sent.at(-1).get("credential"), null);
+  assert.match(p.kpis()[0], /\$5\.00/);
+  assert.ok(p.run("currentPage().sources.every((source) => !source.error)"));
+});
+
+test("an expired account is no longer offered once its filter is cleared", async () => {
+  let expired = false;
+  const answer = (path) => {
+    if (expired && parameters(path).has("credential")) throw failure("expired_filter", "Credential filter expired; refresh the page");
+    const view = analysisAnswer(path);
+    if (expired) view.usage_distribution.credentials = view.usage_distribution.credentials.filter((row) => !row.label.startsWith("codex"));
+    return view;
+  };
+  const p = await usagePage({ "visitor:/analysis": answer });
+  p.dimension("credentials");
+  expired = true;
+  await p.press(p.row("codex"));
+  assert.equal(p.run("notices").length, 1);
+  assert.equal(p.chips().length, 0);
+  assert.ok(p.row("Relay"));
+  assert.equal(p.row("codex"), undefined);
+});
+
+test("accounts whose masked names are the same are told apart", async () => {
+  const answer = (path) => {
+    const view = analysisAnswer(path);
+    for (const row of view.usage_distribution.credentials) if (row.key) row.key = row.label = LABELS.plus;
+    return view;
+  };
+  const p = await usagePage({ "visitor:/analysis": answer });
+  p.dimension("credentials");
+  assert.match(text(p.row("#111111")), /codex.*example\.com/);
+  assert.match(text(p.row("#222222")), /codex.*example\.com/);
+  await p.press(p.row("#222222"));
+  assert.match(text(p.chips()), /#222222/);
+});
+
+test("the speeds of a cleared filter stop after the model being read", async () => {
+  const waiting = [];
+  let held = false;
+  const p = await usagePage({ "visitor:/analysis/speed": () => (held ? new Promise((resolve) => waiting.push(resolve)) : speedAnswer()) });
+  p.dimension("credentials");
+  held = true;
+  const sent = await p.press(p.row("codex"));
+  assert.equal(sent.filter((query) => query.get("model")).length, 1);
+  assert.deepEqual((await p.press(p.row("codex"))).length, 0);
+  waiting[0](speedAnswer());
+  await settled();
+  assert.deepEqual(p.calls, []);
+});
+
+test("answers to an earlier usage filter are dropped", async () => {
+  const waiting = [];
+  let held = false;
+  const answer = (path) => (held ? new Promise((resolve) => waiting.push([path, resolve])) : analysisAnswer(path));
+  const p = await usagePage({ "visitor:/analysis": answer });
+  held = true;
+  const first = p.row("gpt-a"), second = p.row("gpt-b");
+  await p.press(first);
+  await p.press(second);
+  assert.match(text(p.chips()), /gpt-b/);
+  for (const [path, resolve] of waiting.reverse()) resolve(analysisAnswer(path));
+  held = false;
+  await settled();
+  assert.match(p.kpis()[0], /\$0\.50/);
+  assert.equal(p.run("visitorFilteredQueries.analysis.value.usage_query.model"), "gpt-b");
+});
+
+test("a failed read of the filtered page is not mixed with the unfiltered ones", async () => {
+  let failing = true;
+  const p = await usagePage({ "visitor:/analysis/speed": () => { if (failing) throw new Error("speed failed"); return speedAnswer(); } });
+  const errors = () => plain(p.run("currentPage().sources.map((source) => source.error)")).filter(Boolean);
+  assert.deepEqual(errors(), ["speed failed"]);
+  failing = false;
+  await p.press(p.row("gpt-a"));
+  assert.deepEqual(errors(), []);
+  await p.press(p.row("gpt-a"));
+  assert.deepEqual(errors(), ["speed failed"]);
+  p.run("currentPage().load(true)");
+  await settled();
+  assert.deepEqual(errors(), [], "a retry reads what failed again");
+});
+
+test("an account's trend and activity are read by account_id and belong to the open account", async () => {
+  const waiting = [];
+  let answer = (path) => new Promise((resolve) => waiting.push([path, resolve]));
+  const p = page("account", { "visitor:/analysis": (path) => answer(path), "visitor:/auth-files/history": { windows: [], usage }, "visitor:/usage/models": { models: [] } });
+  plainCharts(p);
+  p.run("notice = (message, kind, action) => element('notice', {}, message, action);");
+  p.set("authFilesQueries.account.value", [visitorAccount(), visitorAccount({ account_id: OTHER_ID, title: "op***s@example.com" })]);
+  const body = () => p.target("visitor-panel-body").children;
+  const bars = () => find(body(), ({ tag }) => tag === "bars").map((node) => node.children.reduce((sum, value) => sum + value, 0));
+  p.call("openVisitorAccount", ID);
+  await settled();
+  assert.match(text(body()), /Cost trend Loading.*Token activity 26 weeks Loading/);
+  p.call("openVisitorAccount", OTHER_ID);
+  await settled();
+  const sent = waiting.map(([path]) => parameters(path));
+  assert.deepEqual(sent.map((query) => query.get("account_id")), [ID, ID, OTHER_ID, OTHER_ID]);
+  assert.ok(sent.every((query) => !query.has("credential") && !query.has("model")));
+  assert.equal(Math.round((Date.parse(sent[2].get("to")) - Date.parse(sent[2].get("from"))) / 86400000), 30);
+  const scaled = (path, factor) => { const value = analysisAnswer(path); value.trends.total_cost = value.trends.total_cost.map((cost) => cost * factor); return value; };
+  for (const [path, resolve] of waiting) resolve(scaled(path, parameters(path).get("account_id") === ID ? 100 : 1));
+  await settled();
+  assert.deepEqual(bars(), [5.5], "the first account's late answers are dropped");
+  assert.equal(find(body(), ({ tag }) => tag === "heatmap").length, 1);
+
+  answer = () => { throw new Error("analysis failed"); };
+  p.call("openVisitorAccount", ID);
+  assert.deepEqual(bars(), [], "nothing of the previous account shows while the next one loads");
+  await settled();
+  assert.match(text(body()), /^analysis failed Retry.*Cost trend Failed to load data.*Token activity 26 weeks Failed to load data/);
+  answer = analysisAnswer;
+  find(body(), ({ tag }) => tag === "notice")[0].children[1].attrs.onclick();
+  await settled();
+  assert.deepEqual(bars(), [5.5]);
+  assert.doesNotMatch(text(body()), /analysis failed/);
 });
