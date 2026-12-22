@@ -518,3 +518,39 @@ test("a failed read of the filtered page is not mixed with the unfiltered ones",
   await settled();
   assert.deepEqual(errors(), [], "a retry reads what failed again");
 });
+
+test("an account's trend and activity are read by account_id and belong to the open account", async () => {
+  const waiting = [];
+  let answer = (path) => new Promise((resolve) => waiting.push([path, resolve]));
+  const p = page("account", { "visitor:/analysis": (path) => answer(path), "visitor:/auth-files/history": { windows: [], usage }, "visitor:/usage/models": { models: [] } });
+  plainCharts(p);
+  p.run("notice = (message, kind, action) => element('notice', {}, message, action);");
+  p.set("authFilesQueries.account.value", [visitorAccount(), visitorAccount({ account_id: OTHER_ID, title: "op***s@example.com" })]);
+  const body = () => p.target("visitor-panel-body").children;
+  const bars = () => find(body(), ({ tag }) => tag === "bars").map((node) => node.children.reduce((sum, value) => sum + value, 0));
+  p.call("openVisitorAccount", ID);
+  await settled();
+  assert.match(text(body()), /Cost trend Loading.*Token activity 26 weeks Loading/);
+  p.call("openVisitorAccount", OTHER_ID);
+  await settled();
+  const sent = waiting.map(([path]) => parameters(path));
+  assert.deepEqual(sent.map((query) => query.get("account_id")), [ID, ID, OTHER_ID, OTHER_ID]);
+  assert.ok(sent.every((query) => !query.has("credential") && !query.has("model")));
+  assert.equal(Math.round((Date.parse(sent[2].get("to")) - Date.parse(sent[2].get("from"))) / 86400000), 30);
+  const scaled = (path, factor) => { const value = analysisAnswer(path); value.trends.total_cost = value.trends.total_cost.map((cost) => cost * factor); return value; };
+  for (const [path, resolve] of waiting) resolve(scaled(path, parameters(path).get("account_id") === ID ? 100 : 1));
+  await settled();
+  assert.deepEqual(bars(), [5.5], "the first account's late answers are dropped");
+  assert.equal(find(body(), ({ tag }) => tag === "heatmap").length, 1);
+
+  answer = () => { throw new Error("analysis failed"); };
+  p.call("openVisitorAccount", ID);
+  assert.deepEqual(bars(), [], "nothing of the previous account shows while the next one loads");
+  await settled();
+  assert.match(text(body()), /^analysis failed Retry.*Cost trend Failed to load data.*Token activity 26 weeks Failed to load data/);
+  answer = analysisAnswer;
+  find(body(), ({ tag }) => tag === "notice")[0].children[1].attrs.onclick();
+  await settled();
+  assert.deepEqual(bars(), [5.5]);
+  assert.doesNotMatch(text(body()), /analysis failed/);
+});

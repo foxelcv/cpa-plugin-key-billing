@@ -33,9 +33,10 @@ const visitorFilteredQueries = {
   activity: createQuery(m("visitor.token_activity"), undefined, dropExpiredVisitorFilter),
   speeds: createQuery(m("visitor.output_speed"), undefined, dropExpiredVisitorFilter)
 };
+const visitorPanelQueries = { analysis: createQuery(m("ui.analysis")), activity: createQuery(m("visitor.token_activity")) };
 
 function clearVisitorQueries() {
-  for (const queries of [visitorQueries, visitorFilteredQueries])
+  for (const queries of [visitorQueries, visitorFilteredQueries, visitorPanelQueries])
     for (const query of Object.values(queries)) query.clear();
 }
 
