@@ -22,7 +22,7 @@ const PERIOD_UNITS = [[86400, m("ui.days")], [3600, m("ui.hours")], [60, m("ui.m
 
 function remainingQuota(usedPercent) {
   const percent = 100 - Math.max(0, Math.min(100, usedPercent || 0));
-  return { percent, level: percent >= 70 ? "high" : percent >= 30 ? "medium" : "low" };
+  return { percent, level: quotaLevel(percent) };
 }
 
 function periodLabel(seconds) {
