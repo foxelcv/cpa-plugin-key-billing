@@ -225,6 +225,7 @@ func eventFilter(source string, query billing.RequestEventQuery, since time.Time
 		{"r.scope", query.KeyScope},
 		{eventModelSQL, query.Model},
 		{"(" + requestEventCredentialName + ")", query.Credential},
+		{"r.auth_index", query.AuthIndex},
 		{"r.executor_type", query.Executor},
 		{"r.provider", query.Provider},
 	} {

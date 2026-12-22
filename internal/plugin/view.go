@@ -120,6 +120,9 @@ func (a *App) analysis(req ManagementRequest, access viewAccess) ManagementRespo
 	if err != nil {
 		return viewErrorResponse(access, err)
 	}
+	if failure, ok := a.filterAnalysisCredential(req, access, &query); !ok {
+		return failure
+	}
 	view, err := a.store.Analysis(query)
 	if err != nil {
 		return viewErrorResponse(access, err)
@@ -144,8 +147,11 @@ func (a *App) analysisSpeed(req ManagementRequest, access viewAccess) Management
 	if err != nil {
 		return viewErrorResponse(access, err)
 	}
-	if query.Model = strings.TrimSpace(req.Query.Get("model")); query.Model == "" {
+	if query.Model == "" {
 		return viewErrorResponse(access, &billing.Error{Kind: billing.KindInvalid, Msg: "Model ID is required"})
+	}
+	if failure, ok := a.filterAnalysisCredential(req, access, &query); !ok {
+		return failure
 	}
 	view, err := a.store.AnalysisSpeed(query)
 	if err != nil {
@@ -228,7 +234,7 @@ func (a *App) usageModels(req ManagementRequest, access viewAccess) ManagementRe
 }
 
 func analysisQuery(req ManagementRequest, access viewAccess) (billing.RequestEventQuery, error) {
-	query := billing.RequestEventQuery{Scope: access.Scope}
+	query := billing.RequestEventQuery{Scope: access.Scope, Model: strings.TrimSpace(req.Query.Get("model"))}
 	if !access.APIKey {
 		query.KeyScope, query.KeyScopeEmpty = keyScopeFilter(req.Query)
 	}
@@ -243,6 +249,28 @@ func analysisQuery(req ManagementRequest, access viewAccess) (billing.RequestEve
 		query.Timezone = location
 	}
 	return query, nil
+}
+
+// filterAnalysisCredential narrows the query to a credential's filter token or, for visitors, to an account.
+func (a *App) filterAnalysisCredential(req ManagementRequest, access viewAccess, query *billing.RequestEventQuery) (ManagementResponse, bool) {
+	token := strings.TrimSpace(req.Query.Get("credential"))
+	if access.APIKey && req.Query.Has("account_id") {
+		if token != "" {
+			return viewJSONError(access, http.StatusBadRequest, "invalid", "Invalid auth file identifier"), false
+		}
+		selected, failure := a.resolveAuthFile(req, access)
+		if selected == nil {
+			return failure, false
+		}
+		query.AuthIndex = selected.AuthIndex
+	}
+	if token != "" {
+		var failure ManagementResponse
+		if query.Credential, failure = a.resolveCredentialFilter(access, token); query.Credential == "" {
+			return failure, false
+		}
+	}
+	return ManagementResponse{}, true
 }
 
 func keyScopeFilter(values url.Values) (string, bool) {
