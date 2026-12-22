@@ -53,14 +53,10 @@ func (a *App) authFiles(req ManagementRequest, access viewAccess) ManagementResp
 		return viewErrorResponse(access, err)
 	}
 	if access.APIKey {
-		policy := a.visitorUsage(access)
-		if from.IsZero() || from.Before(policy.HistoryFrom) {
-			from = policy.HistoryFrom
+		if hasAdministratorSelector(req.Query) {
+			return viewJSONError(access, http.StatusBadRequest, "invalid", "Invalid auth file identifier")
 		}
-		if !to.IsZero() && !from.Before(to) {
-			// No overlap with the key's visible window.
-			from = to
-		}
+		from = a.visitorAccountFrom(from, to)
 	}
 	files, errList := a.listAuthFiles(access, from, to)
 	if errList != nil {
@@ -69,7 +65,21 @@ func (a *App) authFiles(req ManagementRequest, access viewAccess) ManagementResp
 		}
 		return viewDetailedError(access, http.StatusBadGateway, "host_unavailable", errList)
 	}
+	if access.APIKey {
+		return viewJSON(access, http.StatusOK, newVisitorAccountList(access.Scope, files))
+	}
 	return viewJSON(access, http.StatusOK, authFileListResponse{Files: files})
+}
+
+// A visitor reads at most quotaHistoryRange of an account's usage. A range that ended before then holds nothing.
+func (a *App) visitorAccountFrom(from, to time.Time) time.Time {
+	if earliest := a.store.Now().Add(-quotaHistoryRange); from.Before(earliest) {
+		from = earliest
+	}
+	if !to.IsZero() && to.Before(from) {
+		return to
+	}
+	return from
 }
 
 func (a *App) authQuota(req ManagementRequest, access viewAccess) ManagementResponse {
@@ -82,17 +92,18 @@ func (a *App) authQuota(req ManagementRequest, access viewAccess) ManagementResp
 	}
 	quota, errQuota := a.fetchAuthQuota(req.HostCallbackID, *selected)
 	if errQuota != nil {
-		// 424 rather than 502: reverse proxies such as Cloudflare Tunnel replace
-		// 502 bodies with their own page, hiding the upstream reason.
-		return viewDetailedError(access, http.StatusFailedDependency, "quota_failed", errQuota)
+		return viewAccountError(access, "quota_failed", errQuota, *selected)
 	}
 	if errSave := a.saveQuotaQuery(*selected, quota); errSave != nil {
 		return viewErrorResponse(access, errSave)
 	}
 	credential := quotaCredential{selected.AuthIndex, authCategory(selected.Type)}
-	quotas, errCurrent := a.currentQuotas(a.visitorUsage(access).Scope, access.usageScope(), []quotaCredential{credential})
+	quotas, errCurrent := a.currentQuotas(access.usageScope(), []quotaCredential{credential})
 	if errCurrent != nil {
 		return viewErrorResponse(access, errCurrent)
+	}
+	if access.APIKey {
+		return viewJSON(access, http.StatusOK, newVisitorQuota(access.Scope, quotas[credential]))
 	}
 	return viewJSON(access, http.StatusOK, quotas[credential])
 }
@@ -105,10 +116,12 @@ func (a *App) authFileHistory(req ManagementRequest, access viewAccess) Manageme
 	if selected == nil {
 		return failure
 	}
-	policy := a.visitorUsage(access)
-	history, err := a.readAuthFileHistory(quotaCredential{selected.AuthIndex, authCategory(selected.Type)}, policy.Scope, policy.HistoryFrom)
+	history, err := a.readAuthFileHistory(quotaCredential{selected.AuthIndex, authCategory(selected.Type)}, access.usageScope())
 	if err != nil {
 		return viewErrorResponse(access, err)
+	}
+	if access.APIKey {
+		return viewJSON(access, http.StatusOK, newVisitorAccountHistory(access.Scope, history))
 	}
 	return viewJSON(access, http.StatusOK, history)
 }
@@ -141,7 +154,7 @@ func (a *App) authQuotaReset(req ManagementRequest, access viewAccess) Managemen
 	}
 	cleared, errReset := a.resetAuthQuota(req.HostCallbackID, *selected, resetID)
 	if errReset != nil {
-		return viewDetailedError(access, http.StatusFailedDependency, "reset_failed", errReset)
+		return viewAccountError(access, "reset_failed", errReset, *selected)
 	}
 	return viewJSON(access, http.StatusOK, map[string]bool{"reset": true, "cooldown_cleared": cleared})
 }
@@ -162,58 +175,82 @@ func (a *App) resolveQuotaAuthFile(req ManagementRequest, access viewAccess) (*h
 }
 
 func (a *App) resolveAuthFile(req ManagementRequest, access viewAccess) (*hostAuthFile, ManagementResponse) {
-	authIndex := strings.TrimSpace(req.Query.Get("auth_index"))
-	if authIndex == "" || len(authIndex) > 512 {
-		return nil, viewJSONError(access, http.StatusBadRequest, "invalid", "Invalid auth file identifier")
+	var selected *hostAuthFile
+	var errList error
+	if access.APIKey {
+		accountID := req.Query.Get("account_id")
+		if hasAdministratorSelector(req.Query) || !validCredentialFilterToken(accountID) {
+			return nil, viewJSONError(access, http.StatusBadRequest, "invalid", "Invalid auth file identifier")
+		}
+		selected, errList = a.findVisitorAccount(access, accountID)
+	} else {
+		authIndex := strings.TrimSpace(req.Query.Get("auth_index"))
+		if authIndex == "" || len(authIndex) > 512 {
+			return nil, viewJSONError(access, http.StatusBadRequest, "invalid", "Invalid auth file identifier")
+		}
+		selected, errList = a.findAuthFile(authIndex)
 	}
-	selected, errList := a.findAuthFile(authIndex)
 	if errList != nil {
 		return nil, viewDetailedError(access, http.StatusBadGateway, "host_unavailable", errList)
 	}
 	if selected == nil {
 		return nil, viewJSONError(access, http.StatusNotFound, "not_found", "Auth file does not exist")
 	}
-	if access.APIKey {
-		decision := a.store.ResolveRouting(access.Scope, "", "")
-		if decision.RestrictsCredentials() && !routingAllowsAuthFile(*selected, decision) {
-			return nil, viewJSONError(access, http.StatusNotFound, "not_found", "Auth file does not exist")
-		}
-	}
 	return selected, ManagementResponse{}
 }
 
+// visibleAuthFiles leaves out API key files, which are configured credentials rather than accounts.
+func (a *App) visibleAuthFiles(access viewAccess) ([]hostAuthFile, error) {
+	files, err := a.listHostAuthFiles()
+	if err != nil {
+		return nil, err
+	}
+	var decision billing.RoutingDecision
+	if access.APIKey {
+		decision = a.store.ResolveRouting(access.Scope, "", "")
+	}
+	restricted := decision.RestrictsCredentials()
+	return slices.DeleteFunc(files, func(file hostAuthFile) bool {
+		return strings.TrimSpace(file.AuthIndex) == "" || strings.EqualFold(strings.TrimSpace(file.AccountType), "api_key") ||
+			restricted && !routingAllowsAuthFile(file, decision)
+	}), nil
+}
+
+func (a *App) findVisitorAccount(access viewAccess, accountID string) (*hostAuthFile, error) {
+	files, err := a.visibleAuthFiles(access)
+	if err != nil {
+		return nil, err
+	}
+	for _, file := range files {
+		if visitorAccountID(access.Scope, file.AuthIndex) == accountID {
+			return &file, nil
+		}
+	}
+	return nil, nil
+}
+
 func (a *App) listAuthFiles(access viewAccess, from, to time.Time) ([]authFileView, error) {
-	files, errList := a.listHostAuthFiles()
+	files, errList := a.visibleAuthFiles(access)
 	if errList != nil {
 		return nil, errList
-	}
-	if access.APIKey {
-		decision := a.store.ResolveRouting(access.Scope, "", "")
-		if decision.RestrictsCredentials() {
-			filtered := files[:0]
-			for _, file := range files {
-				if routingAllowsAuthFile(file, decision) {
-					filtered = append(filtered, file)
-				}
-			}
-			files = filtered
-		}
 	}
 	concurrency := a.store.CredentialConcurrency(access.usageScope())
 	views := make([]authFileView, 0, len(files))
 	for _, file := range files {
-		if strings.TrimSpace(file.AuthIndex) == "" || strings.EqualFold(strings.TrimSpace(file.AccountType), "api_key") {
-			continue
-		}
 		category := authCategory(file.Type)
 		quotaSupported, quotaReason := authQuotaAvailability(file, category)
-		views = append(views, authFileView{
+		view := authFileView{
 			AuthIndex: file.AuthIndex, Name: file.Name, Title: authFileTitle(file), Note: cleanText(file.Note), Category: category,
-			Disabled: file.Disabled, Unavailable: file.Unavailable, Priority: file.Priority, Weight: a.authFileWeight(file),
+			Disabled: file.Disabled, Unavailable: file.Unavailable, Priority: file.Priority,
 			InFlight:       concurrency[billing.CredentialFingerprint(file.ID)],
 			QuotaSupported: quotaSupported, QuotaReason: quotaReason, Revision: authFileRevision(file),
 			QuotaReasonMessage: messages.Literal(quotaReason),
-		})
+		}
+		// Reading a weight takes a host call per file, and visitors never see it.
+		if !access.APIKey {
+			view.Weight = a.authFileWeight(file)
+		}
+		views = append(views, view)
 	}
 	indexes := make([]string, len(views))
 	credentials := make([]quotaCredential, len(views))
@@ -221,19 +258,11 @@ func (a *App) listAuthFiles(access viewAccess, from, to time.Time) ([]authFileVi
 		indexes[i] = view.AuthIndex
 		credentials[i] = quotaCredential{view.AuthIndex, view.Category}
 	}
-	scope := access.usageScope()
-	if access.APIKey {
-		policy := a.visitorUsage(access)
-		scope = policy.Scope
-		if from.IsZero() || from.Before(policy.HistoryFrom) {
-			from = policy.HistoryFrom
-		}
-	}
-	usage, errUsage := a.store.CredentialUsageStats(indexes, scope, from, to)
+	usage, errUsage := a.store.CredentialUsageStats(indexes, access.usageScope(), from, to)
 	if errUsage != nil {
 		return nil, errUsage
 	}
-	quotas, errQuotas := a.currentQuotas(scope, access.usageScope(), credentials)
+	quotas, errQuotas := a.currentQuotas(access.usageScope(), credentials)
 	if errQuotas != nil {
 		return nil, errQuotas
 	}
@@ -326,12 +355,12 @@ func authCategoryOrder(category string) int {
 }
 
 func (a *App) findAuthFile(authIndex string) (*hostAuthFile, error) {
-	files, err := a.listHostAuthFiles()
+	files, err := a.visibleAuthFiles(viewAccess{})
 	if err != nil {
 		return nil, err
 	}
 	for _, file := range files {
-		if file.AuthIndex == authIndex && !strings.EqualFold(strings.TrimSpace(file.AccountType), "api_key") {
+		if file.AuthIndex == authIndex {
 			return &file, nil
 		}
 	}

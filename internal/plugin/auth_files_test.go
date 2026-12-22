@@ -109,7 +109,7 @@ func TestAccountAuthFilesRequireTrackedAPIKey(t *testing.T) {
 	if response := app.authFiles(ManagementRequest{}, access); response.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("untracked status = %d, want %d", response.StatusCode, http.StatusUnauthorized)
 	}
-	request.Query = url.Values{"auth_index": {"codex-1"}}
+	request.Query = url.Values{"account_id": {visitorAccountID(access.Scope, "codex-1")}}
 	if response := app.authQuota(request, access); response.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("untracked quota status = %d, want %d", response.StatusCode, http.StatusUnauthorized)
 	}
@@ -166,11 +166,6 @@ func TestAuthFilesStatisticsFollowTimeRangeAndAccountScope(t *testing.T) {
 	if _, err := app.store.UpsertPrice(billing.CustomPrice{ModelID: "gpt-5.5", PriceRates: billing.PriceRates{InputPer1M: 99}}); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{accountTestKeyA, accountTestKeyB} {
-		if err := app.store.SetVisitorHistory(billing.CallerScope(key), billing.VisitorHistoryKeyScoped); err != nil {
-			t.Fatal(err)
-		}
-	}
 	app.SetHostCaller(func(method string, _ any) (json.RawMessage, error) {
 		if method != hostAuthList {
 			t.Fatalf("unexpected host method: %s", method)
@@ -185,6 +180,8 @@ func TestAuthFilesStatisticsFollowTimeRangeAndAccountScope(t *testing.T) {
 	}{
 		{"selected", "", query, billing.CredentialUsageStats{Requests: 3, Failed: 1, InputTokens: 200, CacheReadTokens: 100, OutputTokens: 40, CostUSD: 0.00019, ChargedIn: billing.USD}},
 		{"account", accountTestKeyA, query, billing.CredentialUsageStats{Requests: 2, Failed: 1, InputTokens: 100, CacheReadTokens: 50, OutputTokens: 20, CostUSD: 0.000095, ChargedIn: billing.USD}},
+		{"account beyond 30 days", accountTestKeyA, url.Values{"from": {from.Add(-60 * 24 * time.Hour).Format(time.RFC3339Nano)}},
+			billing.CredentialUsageStats{Requests: 4, Failed: 1, InputTokens: 300, CacheReadTokens: 150, OutputTokens: 60, CostUSD: 0.000285, ChargedIn: billing.USD}},
 		{"default", "", nil, billing.CredentialUsageStats{Requests: 5, Failed: 1, InputTokens: 400, CacheReadTokens: 200, OutputTokens: 80, CostUSD: 0.00038, ChargedIn: billing.USD}},
 		{"extended", "", url.Values{"from": {from.Add(-60 * 24 * time.Hour).Format(time.RFC3339Nano)}},
 			billing.CredentialUsageStats{Requests: 6, Failed: 1, InputTokens: 500, CacheReadTokens: 250, OutputTokens: 100, CostUSD: 0.000475, ChargedIn: billing.USD}},
@@ -197,7 +194,13 @@ func TestAuthFilesStatisticsFollowTimeRangeAndAccountScope(t *testing.T) {
 			} else {
 				response = callManagement(t, app, http.MethodGet, routeAuthFiles, tc.query, nil)
 			}
-			var view authFileListResponse
+			// Both views decode here; a visitor's has an account ID in place of the auth index.
+			var view struct {
+				Files []struct {
+					authFileView
+					AccountID string `json:"account_id"`
+				}
+			}
 			if err := json.Unmarshal(response.Body, &view); err != nil {
 				t.Fatal(err)
 			}
@@ -212,7 +215,12 @@ func TestAuthFilesStatisticsFollowTimeRangeAndAccountScope(t *testing.T) {
 			if view.Files[0].InFlight != wantInFlight {
 				t.Fatalf("in-flight requests = %d, want %d", view.Files[0].InFlight, wantInFlight)
 			}
-			breakdown := url.Values{"auth_index": {view.Files[0].AuthIndex}, "from": tc.query["from"], "to": tc.query["to"]}
+			breakdown := url.Values{"from": tc.query["from"], "to": tc.query["to"]}
+			if tc.key == "" {
+				breakdown.Set("auth_index", view.Files[0].AuthIndex)
+			} else {
+				breakdown.Set("account_id", view.Files[0].AccountID)
+			}
 			if tc.key != "" {
 				response = callAccount(t, app, routeUsageModels, tc.key, breakdown)
 			} else {
@@ -243,6 +251,15 @@ func TestAuthFilesStatisticsFollowTimeRangeAndAccountScope(t *testing.T) {
 	} {
 		callOK(t, app, http.MethodGet, routeAuthFiles, invalid, nil, http.StatusBadRequest, nil)
 	}
+	// Nothing before the last 30 days is readable for an account, whichever endpoint is asked.
+	old := url.Values{"from": {from.Add(-60 * 24 * time.Hour).Format(time.RFC3339Nano)}, "to": {from.Add(-40 * 24 * time.Hour).Format(time.RFC3339Nano)}}
+	if response := callAccount(t, app, routeAuthFiles, accountTestKeyA, old); response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("accounts before the range = %d %s", response.StatusCode, response.Body)
+	}
+	old.Set("account_id", visitorAccountID(billing.CallerScope(accountTestKeyA), "dummy-auth"))
+	if response := callAccount(t, app, routeUsageModels, accountTestKeyA, old); response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("model usage before the range = %d %s", response.StatusCode, response.Body)
+	}
 }
 
 func TestAccountAuthFilesFollowCredentialRouting(t *testing.T) {
@@ -270,7 +287,7 @@ func TestAccountAuthFilesFollowCredentialRouting(t *testing.T) {
 				t.Fatal(errRoute)
 			}
 			hostGetCalls := 0
-			app.SetHostCaller(func(method string, payload any) (json.RawMessage, error) {
+			app.SetHostCaller(func(method string, _ any) (json.RawMessage, error) {
 				switch method {
 				case hostAuthList:
 					return json.RawMessage(`{"files":[
@@ -281,15 +298,7 @@ func TestAccountAuthFilesFollowCredentialRouting(t *testing.T) {
 			]}`), nil
 				case hostAuthGet:
 					hostGetCalls++
-					switch payload.(map[string]string)["auth_index"] {
-					case "codex-allowed":
-						return json.RawMessage(`{"json":{"weight":-2}}`), nil
-					case "claude-allowed":
-						return json.RawMessage(`{"json":{"weight":10}}`), nil
-					default:
-						t.Fatalf("read a credential outside the route: %v", payload)
-						return nil, nil
-					}
+					return json.RawMessage(`{"json":{"weight":10}}`), nil
 				default:
 					t.Fatalf("unexpected host method %q", method)
 					return nil, nil
@@ -300,30 +309,32 @@ func TestAccountAuthFilesFollowCredentialRouting(t *testing.T) {
 			if response.StatusCode != http.StatusOK {
 				t.Fatalf("status = %d, body = %s", response.StatusCode, response.Body)
 			}
-			var payload authFileListResponse
+			var payload visitorAccountList
 			if errDecode := json.Unmarshal(response.Body, &payload); errDecode != nil {
 				t.Fatal(errDecode)
 			}
 			got := make([]string, 0, len(payload.Files))
 			for _, file := range payload.Files {
-				got = append(got, file.AuthIndex)
+				got = append(got, file.AccountID)
 			}
-			want := []string{"claude-allowed", "codex-allowed"}
+			want := []string{visitorAccountID(scope, "claude-allowed"), visitorAccountID(scope, "codex-allowed")}
 			if strings.Join(got, "|") != strings.Join(want, "|") {
 				t.Fatalf("auth files = %v, want %v", got, want)
 			}
-			if hostGetCalls != 2 || payload.Files[0].Weight == nil || *payload.Files[0].Weight != 10 ||
-				payload.Files[1].Weight == nil || *payload.Files[1].Weight != 0 {
-				t.Fatalf("weight reads=%d, body=%s", hostGetCalls, response.Body)
+			for _, index := range []string{"codex-denied", "config-exact"} {
+				request := ManagementRequest{Query: url.Values{"account_id": {visitorAccountID(scope, index)}}}
+				response := app.authQuota(request, access)
+				if index == "config-exact" && mode == "deny" {
+					// Without an allowlist the host's word that it is no file only makes its quota unreadable.
+					continue
+				}
+				if response.StatusCode != http.StatusNotFound {
+					t.Fatalf("%s quota status = %d, body = %s", index, response.StatusCode, response.Body)
+				}
 			}
-			hostGetCalls = 0
-
-			request := ManagementRequest{Query: url.Values{"auth_index": {"codex-denied"}}}
-			if response := app.authQuota(request, access); response.StatusCode != http.StatusNotFound {
-				t.Fatalf("denied quota status = %d, body = %s", response.StatusCode, response.Body)
-			}
+			// The list omits weights, so it reads no auth file for them.
 			if hostGetCalls != 0 {
-				t.Fatalf("denied credential made %d host.auth.get calls", hostGetCalls)
+				t.Fatalf("visitor made %d host.auth.get calls", hostGetCalls)
 			}
 		})
 	}
@@ -360,7 +371,7 @@ func TestAccountAuthQuotaUsesPhysicalCredentialWithoutForwardingAPIKey(t *testin
 	})
 	request := ManagementRequest{
 		Headers: http.Header{"Authorization": {"Bearer " + accountTestKeyA}},
-		Query:   url.Values{"auth_index": {"codex-1"}},
+		Query:   url.Values{"account_id": {visitorAccountID(billing.CallerScope(accountTestKeyA), "codex-1")}},
 	}
 	access, ok := app.apiKeyViewAccess(request)
 	if !ok {
@@ -459,12 +470,15 @@ func TestAuthQuotaReset(t *testing.T) {
 			req := ManagementRequest{
 				Method: http.MethodGet, Path: resourceBase + routeAuthQuotaReset, HostCallbackID: "reset-callback",
 				Headers: http.Header{"Authorization": {"Bearer " + accountTestKeyA}},
-				Query:   url.Values{"auth_index": {file.AuthIndex}, "auth_name": {file.Name}, "auth_revision": {""}},
+				Query: url.Values{"account_id": {visitorAccountID(billing.CallerScope(accountTestKeyA), file.AuthIndex)},
+					"auth_name": {file.Name}, "auth_revision": {""}},
 			}
 			req.Headers.Set("X-Quota-Reset-ID", resetID)
 			switch tc.name {
 			case "admin":
 				req.Method, req.Path = http.MethodPost, managementBase+routeAuthQuotaReset
+				req.Query.Del("account_id")
+				req.Query.Set("auth_index", file.AuthIndex)
 			case "unknown key":
 				req.Headers.Set("Authorization", "Bearer dummy-unknown-key")
 			case "invalid reset ID":
@@ -474,7 +488,7 @@ func TestAuthQuotaReset(t *testing.T) {
 			case "replaced file":
 				file.ModTime = time.Date(2026, 9, 21, 0, 0, 0, 0, time.UTC)
 			case "missing file":
-				req.Query.Set("auth_index", "missing")
+				req.Query.Set("account_id", visitorAccountID(billing.CallerScope(accountTestKeyA), "missing"))
 			case "unsupported provider":
 				file.Type = "xai"
 			case "disabled file":
@@ -528,7 +542,7 @@ func TestAuthQuotaReset(t *testing.T) {
 				t.Fatalf("incorrect reset permission: %+v", profile)
 			}
 			if tc.name == "masked name" {
-				var files authFileListResponse
+				var files visitorAccountList
 				if err := json.Unmarshal(app.authFiles(ManagementRequest{}, access).Body, &files); err != nil {
 					t.Fatal(err)
 				}

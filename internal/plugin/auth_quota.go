@@ -51,13 +51,11 @@ type quotaRow struct {
 	Estimate *quotaEstimate `json:"estimate,omitempty"`
 }
 
-// quotaEstimate carries only totals: visitors see the account-wide projection and
-// their own key's share of it, never other keys' usage.
+// quotaEstimate tells what the whole account used, so visitors never read it.
 type quotaEstimate struct {
 	UsedPercent float64            `json:"used_percent"`
 	Used        billing.UsageTotal `json:"used"`
 	Full        billing.UsageTotal `json:"full"`
-	OwnShare    *float64           `json:"own_share,omitempty"`
 }
 
 // Anything older than quotaSince describes no window in the history range.
@@ -72,7 +70,7 @@ func (a *App) saveQuotaQuery(file hostAuthFile, quota authFileQuota) error {
 	return a.store.SaveQuotaQuery(file.AuthIndex, query, quotaSince(quota.FetchedAt))
 }
 
-func (a *App) currentQuotas(scope, ownScope string, credentials []quotaCredential) (map[quotaCredential]*authFileQuota, error) {
+func (a *App) currentQuotas(scope string, credentials []quotaCredential) (map[quotaCredential]*authFileQuota, error) {
 	indexes := make([]string, len(credentials))
 	for i, credential := range credentials {
 		indexes[i] = credential.authIndex
@@ -102,76 +100,34 @@ func (a *App) currentQuotas(scope, ownScope string, credentials []quotaCredentia
 	if err := a.attachQuotaUsage(scope, quotas); err != nil {
 		return nil, err
 	}
-	return quotas, a.attachQuotaEstimates(scope, ownScope, quotas)
+	if scope == "" {
+		attachQuotaEstimates(quotas)
+	}
+	return quotas, nil
 }
 
-// attachQuotaEstimates scales account-wide usage by the window's used share. ownScope,
-// set for API key visitors, adds that key's share of the account usage.
-func (a *App) attachQuotaEstimates(scope, ownScope string, quotas map[quotaCredential]*authFileQuota) error {
-	var rows []*quotaRow
-	var queries []billing.UsageQuery
+// attachQuotaEstimates scales the whole account's usage by the window's used share.
+func attachQuotaEstimates(quotas map[quotaCredential]*authFileQuota) {
 	for _, quota := range quotas {
 		for i := range quota.Quota {
 			row := &quota.Quota[i]
-			if row.UsageQuery == nil || row.RemainingPercent == nil {
+			if row.Usage == nil || row.RemainingPercent == nil {
 				continue
 			}
-			rows = append(rows, row)
-			queries = append(queries, *row.UsageQuery)
-		}
-	}
-	if len(rows) == 0 {
-		return nil
-	}
-	account := make([]billing.UsageTotal, len(rows))
-	if scope == "" {
-		for i, row := range rows {
-			if row.Usage != nil {
-				account[i] = *row.Usage
+			used := 100 - *row.RemainingPercent
+			if used <= 0 || row.Usage.Tokens <= 0 {
+				continue
+			}
+			scale := 100 / used
+			row.Estimate = &quotaEstimate{
+				UsedPercent: used,
+				Used:        *row.Usage,
+				Full: billing.UsageTotal{
+					Tokens: int64(math.Round(float64(row.Usage.Tokens) * scale)), CostUSD: row.Usage.CostUSD * scale, ChargedIn: row.Usage.ChargedIn,
+				},
 			}
 		}
-	} else {
-		totals, err := a.store.UsageTotals("", queries)
-		if err != nil {
-			return err
-		}
-		account = totals
 	}
-	var own []billing.UsageTotal
-	if ownScope != "" {
-		totals, err := a.store.UsageTotals(ownScope, queries)
-		if err != nil {
-			return err
-		}
-		own = totals
-	}
-	for i, row := range rows {
-		used := 100 - *row.RemainingPercent
-		total := account[i]
-		if used <= 0 || total.Tokens <= 0 {
-			continue
-		}
-		scale := 100 / used
-		estimate := &quotaEstimate{
-			UsedPercent: used,
-			Used:        total,
-			Full: billing.UsageTotal{
-				Tokens: int64(math.Round(float64(total.Tokens) * scale)), CostUSD: total.CostUSD * scale, ChargedIn: total.ChargedIn,
-			},
-		}
-		if own != nil {
-			share := 0.0
-			if total.CostUSD > 0 {
-				share = own[i].CostUSD / total.CostUSD
-			} else {
-				share = float64(own[i].Tokens) / float64(total.Tokens)
-			}
-			share = math.Max(0, math.Min(1, share))
-			estimate.OwnShare = &share
-		}
-		row.Estimate = estimate
-	}
-	return nil
 }
 
 // A query lists every window and replaces earlier reports; a response updates only the windows of its limit.

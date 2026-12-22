@@ -16,17 +16,6 @@ const (
 	accountTestKeyB = "sk-account-test-key-0002"
 )
 
-func TestAccountMissingProviderWarningsHaveTranslationMetadata(t *testing.T) {
-	for _, source := range []string{billing.CredentialSourceAuthFiles, billing.CredentialSourceAIProviders} {
-		provider := "custom-provider"
-		credentials, warnings := accountRoutingCredentials(nil, nil,
-			[]billing.CredentialProviderSelector{{Source: source, Provider: provider}}, billing.RoutingDecision{})
-		if len(credentials) != 1 || len(warnings) != 1 || warnings[0].Key == "" || warnings[0].Params["v0"] != `"custom-provider"` {
-			t.Fatalf("source=%s, credentials=%+v, warnings=%+v", source, credentials, warnings)
-		}
-	}
-}
-
 func callAccount(t *testing.T, app *App, path, apiKey string, query url.Values) ManagementResponse {
 	t.Helper()
 	headers := http.Header{}
@@ -145,7 +134,7 @@ func TestAccountRequestEventsUseSharedShapeWithoutCrossingScopes(t *testing.T) {
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("response = %+v", response)
 	}
-	var view billing.RequestEventView
+	var view visitorEventList
 	if errDecode := json.Unmarshal(response.Body, &view); errDecode != nil {
 		t.Fatal(errDecode)
 	}
@@ -188,7 +177,7 @@ func TestAccountRequestErrorsCannotCrossScopes(t *testing.T) {
 		"api_key":     {billing.CallerScope(accountTestKeyB)},
 		"status_code": {"502"},
 	})
-	var view billing.RequestErrorView
+	var view visitorErrorList
 	if err := json.Unmarshal(response.Body, &view); err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +198,7 @@ func TestAccountAnalysisCannotCrossScopesOrExposeScope(t *testing.T) {
 	response := callAccount(t, app, routeAnalysis, accountTestKeyA, url.Values{
 		"api_key": {billing.CallerScope(accountTestKeyB)},
 	})
-	var view billing.AnalysisView
+	var view visitorAnalysis
 	if err := json.Unmarshal(response.Body, &view); err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +212,7 @@ func TestAccountAnalysisCannotCrossScopesOrExposeScope(t *testing.T) {
 			t.Fatalf("account analysis leaked scope %q: %s", forbidden, body)
 		}
 	}
-	var breakdown struct{ Models []billing.ModelUsage }
+	var breakdown visitorModelUsageList
 	response = callAccount(t, app, routeUsageModels, accountTestKeyA, url.Values{"dimension": {"models"}, "value": {"gpt-5.5"}})
 	if err := json.Unmarshal(response.Body, &breakdown); err != nil || len(breakdown.Models) != 1 || breakdown.Models[0].Requests != 1 {
 		t.Fatalf("model breakdown = %s", response.Body)
@@ -249,7 +238,7 @@ func TestAccountAnalysisSpeedStaysInTheCallerScope(t *testing.T) {
 	response := callAccount(t, app, routeAnalysisSpeed, accountTestKeyA, url.Values{
 		"api_key": {billing.CallerScope(accountTestKeyB)}, "model": {"gpt-5.5"},
 	})
-	var view billing.AnalysisSpeedView
+	var view visitorSpeed
 	if err := json.Unmarshal(response.Body, &view); err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +251,14 @@ func TestAccountAnalysisSpeedStaysInTheCallerScope(t *testing.T) {
 }
 
 func TestAccountRequestEventsUseTheAdministratorSource(t *testing.T) {
-	app := newAppWithPrice(t, true)
+	app, path := newAppWithPriceAndState(t, true)
+	raw, errHandle := app.HandleMethod(MethodPluginReconfigure, mustMarshal(t, LifecycleRequest{ConfigYAML: []byte(
+		"enabled: true\nmask_api_key_view_emails: false\nstate_file: \"" + path + "\"\n",
+	)}))
+	if errHandle != nil {
+		t.Fatal(errHandle)
+	}
+	decodeResult(t, raw, nil)
 	if _, errSync := app.store.SyncKeys([]string{accountTestKeyA}, false); errSync != nil {
 		t.Fatal(errSync)
 	}
@@ -274,7 +270,7 @@ func TestAccountRequestEventsUseTheAdministratorSource(t *testing.T) {
 	})
 
 	response := callAccount(t, app, routeEvents, accountTestKeyA, nil)
-	var view billing.RequestEventView
+	var view visitorEventList
 	if errDecode := json.Unmarshal(response.Body, &view); errDecode != nil {
 		t.Fatal(errDecode)
 	}
@@ -321,7 +317,7 @@ func TestAccountEmailMasking(t *testing.T) {
 	if strings.Contains(string(response.Body), "private@example.com") || !strings.Contains(string(response.Body), "pr****e@example.com") {
 		t.Fatalf("masked events = %s", response.Body)
 	}
-	var view billing.RequestEventView
+	var view visitorEventList
 	if errDecode := json.Unmarshal(response.Body, &view); errDecode != nil {
 		t.Fatal(errDecode)
 	}
@@ -367,7 +363,7 @@ func TestAccountRoutingAndPricesRespectItsScope(t *testing.T) {
 		t.Fatalf("profile/subscription made %d host calls", hostCalls)
 	}
 	response := callAccount(t, app, routePrices, accountTestKeyA, url.Values{"model": {"gpt-5.5"}})
-	var prices []billing.PriceRow
+	var prices []visitorPrice
 	if errDecode := json.Unmarshal(response.Body, &prices); errDecode != nil {
 		t.Fatal(errDecode)
 	}
@@ -390,7 +386,7 @@ func TestAccountRoutingAndPricesRespectItsScope(t *testing.T) {
 		access.Models[0] != "gpt-5.5" || access.Models[1] != "missing-model" {
 		t.Fatalf("route access = %+v", access)
 	}
-	if len(access.Credentials) != 1 || access.Credentials[0].Name != "user@example.com" {
+	if !access.CredentialsRestricted || len(access.Credentials) != 1 || access.Credentials[0].Name != "us*r@example.com" {
 		t.Fatalf("credential access = %+v", access)
 	}
 	if strings.Contains(string(response.Body), `"bindings"`) || strings.Contains(string(response.Body), `"kind"`) {
@@ -402,17 +398,21 @@ func TestAccountRoutingAndPricesRespectItsScope(t *testing.T) {
 			if method != hostAuthList {
 				t.Fatalf("unexpected method: %s", method)
 			}
-			return json.RawMessage(`{"files":[{"id":"dummy-denied","provider":"codex","source":"file","path":"/dummy/denied.json","email":"dummy@example.test"}]}`), nil
+			return json.RawMessage(`{"files":[
+				{"id":"dummy-denied","provider":"codex","source":"file","path":"/dummy/denied.json","email":"dummy@example.test"},
+				{"id":"dummy-other","provider":"codex","source":"file","path":"/dummy/other.json","name":"other.json"},
+				{"id":"dummy-runtime","provider":"claude","source":"runtime","runtime_only":true}]}`), nil
 		})
 		response := app.accountRouting(viewAccess{APIKey: true, Scope: scope, Tracked: true})
 		var access accountRoutingResponse
 		if err := json.Unmarshal(response.Body, &access); err != nil {
 			t.Fatal(err)
 		}
-		if len(access.Models) != 0 || len(access.Credentials) != 0 || len(access.DeniedModels) != 1 || len(access.DeniedCredentials) != 2 || len(access.Warnings) != 0 {
+		if len(access.Models) != 0 || !access.CredentialsRestricted || len(access.Credentials) != 1 || access.Credentials[0].Name != "other" ||
+			len(access.DeniedModels) != 1 || len(access.Warnings) != 0 {
 			t.Fatalf("blacklist-only account: %+v", access)
 		}
-		if strings.Contains(string(response.Body), "sha256:") || strings.Contains(string(response.Body), "dummy-denied") {
+		if strings.Contains(string(response.Body), "sha256:") || strings.Contains(string(response.Body), "denied.json") || strings.Contains(string(response.Body), "dummy@example.test") {
 			t.Fatalf("account exposed internal refs: %s", response.Body)
 		}
 	})
@@ -432,7 +432,7 @@ func TestDeletedAccountCannotReadItsHistory(t *testing.T) {
 		t.Fatalf("deleted account remained readable: %+v", access)
 	}
 	events := callAccount(t, app, routeEvents, accountTestKeyA, nil)
-	var view billing.RequestEventView
+	var view visitorEventList
 	if errDecode := json.Unmarshal(events.Body, &view); errDecode != nil {
 		t.Fatal(errDecode)
 	}

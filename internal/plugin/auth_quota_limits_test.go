@@ -279,7 +279,11 @@ func TestQuotaHistoryFollowsPlanChangesAndMatchesCurrentUsage(t *testing.T) {
 	})
 	history := func(access viewAccess) authFileHistoryResponse {
 		t.Helper()
-		response := app.authFileHistory(ManagementRequest{Query: url.Values{"auth_index": {"codex-1"}}}, access)
+		query := url.Values{"auth_index": {"codex-1"}}
+		if access.APIKey {
+			query = url.Values{"account_id": {visitorAccountID(access.Scope, "codex-1")}}
+		}
+		response := app.authFileHistory(ManagementRequest{Query: query}, access)
 		var result authFileHistoryResponse
 		if response.StatusCode != http.StatusOK || json.Unmarshal(response.Body, &result) != nil {
 			t.Fatalf("status = %d, body = %s", response.StatusCode, response.Body)
@@ -367,7 +371,7 @@ func TestQuotaHistoryListsPeriodsThatBeganBeforeTheRangeWhole(t *testing.T) {
 			Model: event.model, RequestedAt: hour(event.at), ResponseHeaders: event.headers,
 			Detail: UsageDetail{InputTokens: event.tokens, TotalTokens: event.tokens}})
 	}
-	history, err := app.readAuthFileHistory(quotaCredential{"codex-1", "codex"}, "", time.Time{})
+	history, err := app.readAuthFileHistory(quotaCredential{"codex-1", "codex"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +393,7 @@ func TestQuotaHistoryListsPeriodsThatBeganBeforeTheRangeWhole(t *testing.T) {
 	}
 }
 
-func TestQuotaEstimateProjectsAccountUsageWithOwnShare(t *testing.T) {
+func TestQuotaEstimateProjectsAccountUsage(t *testing.T) {
 	app, _ := newAppWithPriceAndState(t, true)
 	now := app.store.Now().Truncate(time.Second)
 	for _, event := range []struct {
@@ -404,31 +408,17 @@ func TestQuotaEstimateProjectsAccountUsageWithOwnShare(t *testing.T) {
 		map[string]any{"window": "weekly", "remainingFraction": 0.6, "resetTime": now.Add(24 * time.Hour).Format(time.RFC3339)},
 		map[string]any{"window": "5h", "remainingFraction": 1.0, "resetTime": now.Add(time.Hour).Format(time.RFC3339)},
 	}}}
-	own := billing.CallerScope("sk-dummy-one")
 	quota := authFileQuota{Quota: antigravityQuotaRows(map[string]any{"groups": groups})}
 	quotas := map[quotaCredential]*authFileQuota{{"ag-1", "antigravity"}: &quota}
-	if err := app.attachQuotaUsage(own, quotas); err != nil {
+	if err := app.attachQuotaUsage("", quotas); err != nil {
 		t.Fatal(err)
 	}
-	if err := app.attachQuotaEstimates(own, own, quotas); err != nil {
-		t.Fatal(err)
-	}
-	weekly := quota.Quota[1]
-	if weekly.Usage == nil || weekly.Usage.Tokens != 300 {
-		t.Fatalf("visitor usage should stay key-scoped: %+v", weekly.Usage)
-	}
-	estimate := weekly.Estimate
-	if estimate == nil || estimate.Used.Tokens != 1200 || estimate.Full.Tokens != 3000 ||
-		estimate.OwnShare == nil || math.Abs(*estimate.OwnShare-0.25) > 1e-9 || math.Abs(estimate.UsedPercent-40) > 1e-9 {
+	attachQuotaEstimates(quotas)
+	estimate := quota.Quota[1].Estimate
+	if estimate == nil || estimate.Used.Tokens != 1200 || estimate.Full.Tokens != 3000 || math.Abs(estimate.UsedPercent-40) > 1e-9 {
 		t.Fatalf("estimate = %+v", estimate)
 	}
 	if quota.Quota[0].Estimate != nil {
 		t.Fatalf("an unused window cannot be projected: %+v", quota.Quota[0].Estimate)
-	}
-	if err := app.attachQuotaEstimates("", "", quotas); err != nil {
-		t.Fatal(err)
-	}
-	if quota.Quota[1].Estimate == nil || quota.Quota[1].Estimate.OwnShare != nil {
-		t.Fatalf("admin estimate must not carry a key share: %+v", quota.Quota[1].Estimate)
 	}
 }

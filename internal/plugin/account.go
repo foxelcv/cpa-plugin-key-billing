@@ -1,10 +1,10 @@
 package plugin
 
 import (
+	"cmp"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
-	"time"
 
 	"cpa-key-billing/internal/billing"
 	"cpa-key-billing/internal/messages"
@@ -13,11 +13,6 @@ import (
 type accountIdentity struct {
 	Preview string `json:"preview,omitempty"`
 	Label   string `json:"label,omitempty"`
-}
-
-type accountSubscription struct {
-	Name string `json:"name,omitempty"`
-	billing.QuotaView
 }
 
 type accountConcurrency struct {
@@ -30,47 +25,33 @@ type accountProfileResponse struct {
 	Identity             accountIdentity `json:"identity"`
 	CanResetAuthQuota    bool            `json:"can_reset_auth_quota"`
 	CanUseUnpricedModels bool            `json:"can_use_unpriced_models"`
-	VisitorHistory       string          `json:"visitor_history,omitempty"`
-	CreatedAt            time.Time       `json:"created_at,omitzero"`
-	ShowAuthEstimates    bool            `json:"show_auth_estimates,omitempty"`
 }
 
-type accountSubscriptionResponse struct {
-	Subscription accountSubscription `json:"subscription"`
-	Concurrency  accountConcurrency  `json:"concurrency"`
-}
-
+// CredentialsRestricted tells a key without usable credentials from one that may use all of them.
 type accountRoutingResponse struct {
-	Models            []string                 `json:"models"`
-	Credentials       []accountRouteCredential `json:"credentials"`
-	DeniedModels      []string                 `json:"denied_models"`
-	DeniedCredentials []accountRouteCredential `json:"denied_credentials"`
-	Warnings          []string                 `json:"warnings"`
-	WarningMessages   []messages.Message       `json:"warning_messages,omitempty"`
+	Models                []string                 `json:"models"`
+	DeniedModels          []string                 `json:"denied_models"`
+	CredentialsRestricted bool                     `json:"credentials_restricted"`
+	Credentials           []accountRouteCredential `json:"credentials"`
+	Warnings              []string                 `json:"warnings"`
+	WarningMessages       []messages.Message       `json:"warning_messages,omitempty"`
 }
 
 type accountRouteCredential struct {
-	Denied       bool             `json:"denied,omitempty"`
-	Source       string           `json:"source,omitempty"`
-	Provider     string           `json:"provider,omitempty"`
-	ProviderName string           `json:"provider_name,omitempty"`
-	Name         string           `json:"name,omitempty"`
-	NameMessage  messages.Message `json:"name_message,omitzero"`
-	Status       string           `json:"status,omitempty"`
-	ProviderWide bool             `json:"provider_wide,omitempty"`
+	Source       string `json:"source"`
+	Provider     string `json:"provider"`
+	ProviderName string `json:"provider_name"`
+	Name         string `json:"name"`
+	Status       string `json:"status"`
 }
 
 func (a *App) accountProfile(access viewAccess) ManagementResponse {
 	response := accountProfileResponse{Tracked: access.Tracked}
 	if access.Tracked {
 		cfg := a.store.Config()
-		policy := a.visitorUsage(access)
 		response.Identity = accountIdentity{Preview: access.Key.Preview, Label: access.Key.Label}
 		response.CanResetAuthQuota = cfg.AllowAPIKeyQuotaReset
 		response.CanUseUnpricedModels = cfg.AllowUnpricedModels
-		response.VisitorHistory = policy.Mode
-		response.CreatedAt = access.Key.CreatedAt
-		response.ShowAuthEstimates = policy.ShowEstimates
 	}
 	return viewJSON(access, http.StatusOK, response)
 }
@@ -79,11 +60,7 @@ func (a *App) accountSubscription(access viewAccess) ManagementResponse {
 	if !access.Tracked {
 		return apiKeyUnauthorized()
 	}
-	view := access.Key
-	return viewJSON(access, http.StatusOK, accountSubscriptionResponse{
-		Subscription: accountSubscription{Name: view.PlanName, QuotaView: view.QuotaView},
-		Concurrency:  accountConcurrency{Limit: view.ConcurrencyLimit, Current: view.CurrentConcurrency},
-	})
+	return viewJSON(access, http.StatusOK, newVisitorSubscription(access.Key))
 }
 
 func (a *App) accountRouting(access viewAccess) ManagementResponse {
@@ -92,106 +69,51 @@ func (a *App) accountRouting(access viewAccess) ManagementResponse {
 	}
 	decision := a.store.ResolveRouting(access.Scope, "", "")
 	response := accountRoutingResponse{
-		Models: decision.Models, DeniedModels: decision.DeniedModels,
-		Credentials: []accountRouteCredential{}, DeniedCredentials: []accountRouteCredential{},
-		Warnings: []string{},
+		Models: decision.Models, DeniedModels: decision.DeniedModels, CredentialsRestricted: decision.RestrictsCredentials(),
+		Credentials: []accountRouteCredential{}, Warnings: []string{},
 	}
-	if !decision.RestrictsCredentials() {
+	if !response.CredentialsRestricted {
 		return viewJSON(access, http.StatusOK, response)
 	}
 	if err := a.refreshCredentialInventory(); err != nil {
 		response.Warnings = append(response.Warnings, "Failed to load upstream credentials")
 		response.WarningMessages = append(response.WarningMessages, messages.New("Failed to load upstream credentials"))
 	}
-	inventory := a.credentialInventory()
-	var warnings []messages.Message
-	response.Credentials, warnings = accountRoutingCredentials(inventory, decision.CredentialIDs, decision.CredentialProviders, decision)
-	for _, warning := range warnings {
-		response.Warnings = append(response.Warnings, warning.Text)
-		response.WarningMessages = append(response.WarningMessages, warning)
-	}
-	// Denied provider selectors stay provider-wide, including future credentials.
-	for _, selector := range decision.DeniedCredentialProviders {
-		response.DeniedCredentials = append(response.DeniedCredentials, accountRouteCredential{
-			Source: selector.Source, Provider: selector.Provider, ProviderWide: true, Denied: true,
-		})
-	}
-	denied, _ := accountRoutingCredentials(inventory, decision.DeniedCredentialIDs, nil, decision)
-	response.DeniedCredentials = append(response.DeniedCredentials, denied...)
+	response.Credentials = a.usableCredentials(access.Scope, decision)
 	return viewJSON(access, http.StatusOK, response)
 }
 
-func accountRoutingCredentials(inventory []credentialView, refs []string, providers []billing.CredentialProviderSelector, decision billing.RoutingDecision) ([]accountRouteCredential, []messages.Message) {
-	warnings := []messages.Message{}
-	byRef := map[string]credentialView{}
-	for _, item := range inventory {
-		byRef[item.Ref] = item
-	}
-	credentials := make([]accountRouteCredential, 0, len(refs)+len(providers))
-	seenRefs := map[string]struct{}{}
-	addCredential := func(item credentialView) {
-		if _, exists := seenRefs[item.Ref]; exists {
-			return
-		}
-		seenRefs[item.Ref] = struct{}{}
-		value := accountCredential(item)
-		value.Denied = !decision.AllowsCredential(item.Ref, item.Source, item.Provider)
-		credentials = append(credentials, value)
-	}
-	missingCredential := false
-	for _, ref := range refs {
-		if credential, ok := byRef[ref]; ok {
-			addCredential(credential)
-		} else if !missingCredential {
-			credentials = append(credentials, accountRouteCredential{Name: "The selected upstream credential is unavailable", NameMessage: messages.New("The selected upstream credential is unavailable"), Status: "missing", Denied: !decision.AllowsCredential(ref, "", "")})
-			missingCredential = true
-		}
-	}
-	for _, selector := range providers {
-		matched := false
-		for _, credential := range inventory {
-			if credential.Source == selector.Source && credential.Provider == selector.Provider {
-				addCredential(credential)
-				matched = true
-			}
-		}
-		if matched {
+// usableCredentials leaves out denied, disabled and missing credentials without a trace:
+// they would tell the key about accounts it cannot use.
+func (a *App) usableCredentials(scope string, decision billing.RoutingDecision) []accountRouteCredential {
+	configured := a.store.ConfigCredentials()
+	credentials := []accountRouteCredential{}
+	for _, item := range a.credentialInventory() {
+		credential, synced := configured[item.Ref]
+		if item.Disabled || credential.Disabled || strings.EqualFold(item.Status, "disabled") ||
+			!decision.AllowsCredential(item.Ref, item.Source, item.Provider) {
 			continue
 		}
-		credentials = append(credentials, accountRouteCredential{
-			Source: selector.Source, Provider: selector.Provider, Status: "missing", ProviderWide: true,
-			Denied: !decision.AllowsCredential("", selector.Source, selector.Provider),
-		})
-		switch selector.Source {
-		case billing.CredentialSourceAuthFiles:
-			warnings = append(warnings, messages.New("No auth-file credentials match provider %q", selector.Provider))
-		case billing.CredentialSourceAIProviders:
-			warnings = append(warnings, messages.New("No configured API keys match provider %q", selector.Provider))
-		default:
-			warnings = append(warnings, messages.New("No upstream credentials match %q", selector.Source+" · "+selector.Provider))
+		name := item.DisplayName
+		if item.Source == billing.CredentialSourceAIProviders {
+			if !synced {
+				credential = billing.ConfigCredential{ConfigCredentialDetails: billing.ConfigCredentialDetails{Provider: item.Provider, KeyPreview: name}}
+			}
+			name = ""
+			if isKeyPreview(credential.KeyPreview) {
+				name = visitorCredentialCode(scope, configCredentialLabel(credential))
+			}
 		}
+		credentials = append(credentials, accountRouteCredential{Source: item.Source, Provider: item.Provider, ProviderName: item.ProviderName,
+			Name: name, Status: cmp.Or(item.Status, "active")})
 	}
-	sort.Slice(credentials, func(i, j int) bool {
-		left, right := credentials[i], credentials[j]
-		if left.Source != right.Source {
-			return left.Source < right.Source
-		}
-		if left.Provider != right.Provider {
-			return left.Provider < right.Provider
-		}
-		return left.Name < right.Name
+	slices.SortFunc(credentials, func(left, right accountRouteCredential) int {
+		return cmp.Or(strings.Compare(left.Source, right.Source), strings.Compare(left.Provider, right.Provider),
+			strings.Compare(left.ProviderName, right.ProviderName), strings.Compare(left.Name, right.Name))
 	})
-	return credentials, warnings
+	return credentials
 }
 
-func accountCredential(item credentialView) accountRouteCredential {
-	status := item.Status
-	if status == "" {
-		status = "active"
-	}
-	return accountRouteCredential{Source: item.Source, Provider: item.Provider, ProviderName: item.ProviderName,
-		Name: item.DisplayName, NameMessage: item.DisplayMessage, Status: status}
-}
 func accountScope(headers http.Header) (string, bool) {
 	values := headers.Values("Authorization")
 	if len(values) != 1 {

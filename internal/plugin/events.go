@@ -17,7 +17,7 @@ const (
 
 func (a *App) listRequestEvents(req ManagementRequest, access viewAccess) ManagementResponse {
 	if access.APIKey && !access.Tracked {
-		return viewJSON(access, http.StatusOK, billing.RequestEventView{Entries: []billing.RequestEventRow{}})
+		return viewJSON(access, http.StatusOK, newVisitorEventList(access.Scope, billing.RequestEventView{}))
 	}
 	query := billing.RequestEventQuery{
 		Scope: access.Scope, Model: strings.TrimSpace(req.Query.Get("model")),
@@ -64,28 +64,18 @@ func (a *App) listRequestEvents(req ManagementRequest, access viewAccess) Manage
 	if err != nil {
 		return viewErrorResponse(access, err)
 	}
-	if access.APIKey {
-		for i := range view.Entries {
-			view.Entries[i].Scope = ""
-			view.Entries[i].AuthIndex = ""
-			if execution := view.Entries[i].Execution; execution != nil {
-				copy := *execution
-				copy.CredentialRef, copy.BaseURL = "", ""
-				view.Entries[i].Execution = &copy
-			}
-			view.Entries[i].Preview = ""
-			view.Entries[i].Label = ""
-		}
-	}
 	if view.Filters != nil {
 		view.Filters.CredentialOptions = credentialFilterOptions(access.Scope, view.Filters.Credentials, view.Filters.CredentialCounts)
+	}
+	if access.APIKey {
+		return viewJSON(access, http.StatusOK, newVisitorEventList(access.Scope, view))
 	}
 	return viewJSON(access, http.StatusOK, view)
 }
 
 func (a *App) listRequestErrors(req ManagementRequest, access viewAccess) ManagementResponse {
 	if access.APIKey && !access.Tracked {
-		return viewJSON(access, http.StatusOK, billing.RequestErrorView{Entries: []billing.RequestErrorRow{}})
+		return viewJSON(access, http.StatusOK, newVisitorErrorList(access.Scope, billing.RequestErrorView{}))
 	}
 	query := billing.RequestErrorQuery{
 		Scope: access.Scope, Model: strings.TrimSpace(req.Query.Get("model")),
@@ -132,14 +122,11 @@ func (a *App) listRequestErrors(req ManagementRequest, access viewAccess) Manage
 	if err != nil {
 		return viewErrorResponse(access, err)
 	}
-	if access.APIKey {
-		for i := range view.Entries {
-			view.Entries[i].Scope, view.Entries[i].AuthIndex = "", ""
-			view.Entries[i].Preview, view.Entries[i].Label = "", ""
-		}
-	}
 	if view.Filters != nil {
 		view.Filters.CredentialOptions = credentialFilterOptions(access.Scope, view.Filters.Credentials, view.Filters.CredentialCounts)
+	}
+	if access.APIKey {
+		return viewJSON(access, http.StatusOK, newVisitorErrorList(access.Scope, view))
 	}
 	return viewJSON(access, http.StatusOK, view)
 }

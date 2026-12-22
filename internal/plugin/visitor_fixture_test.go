@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -84,15 +83,12 @@ func fixtureHost(t *testing.T) HostCaller {
 	}
 }
 
-// sharedAccountsApp has both keys using one codex auth file, one disabled and one cooling claude file,
-// and one configured provider; key A's routing denies an auth file and a provider.
-func sharedAccountsApp(t *testing.T, maskEmails bool) (*App, string) {
+func openSharedAccountsApp(t *testing.T, path string, maskEmails bool) *App {
 	t.Helper()
 	app := newTestApp(t)
 	t.Cleanup(app.Shutdown)
 	setStoreClock(app, fixtureNow)
 	app.SetHostCaller(fixtureHost(t))
-	path := filepath.Join(t.TempDir(), "state.db")
 	raw, err := app.HandleMethod(MethodPluginRegister, mustMarshal(t, LifecycleRequest{ConfigYAML: []byte(
 		"enabled: true\nallow_api_key_quota_reset: true\nmask_api_key_view_emails: " + strconv.FormatBool(maskEmails) +
 			"\nstate_file: \"" + path + "\"\n")}))
@@ -100,6 +96,15 @@ func sharedAccountsApp(t *testing.T, maskEmails bool) (*App, string) {
 		t.Fatal(err)
 	}
 	decodeResult(t, raw, nil)
+	return app
+}
+
+// sharedAccountsApp has both keys using one codex auth file, one disabled and one cooling claude file,
+// and one configured provider; key A's routing denies an auth file and a provider.
+func sharedAccountsApp(t *testing.T, maskEmails bool) (*App, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "state.db")
+	app := openSharedAccountsApp(t, path, maskEmails)
 	for _, model := range []string{"gpt-5.5", fixtureMarkerModel} {
 		if _, err := app.store.UpsertPrice(billing.CustomPrice{ModelID: model, PriceRates: billing.PriceRates{InputPer1M: 1, OutputPer1M: 2}}); err != nil {
 			t.Fatal(err)
@@ -173,20 +178,4 @@ func sharedAccountsApp(t *testing.T, maskEmails bool) (*App, string) {
 		}
 	}
 	return app, path
-}
-
-func callVisitor(t *testing.T, app *App, path, apiKey string, query url.Values, headers map[string]string) ManagementResponse {
-	t.Helper()
-	request := ManagementRequest{Method: http.MethodGet, Path: resourceBase + path, Headers: http.Header{}, Query: query}
-	request.Headers.Set("Authorization", "Bearer "+apiKey)
-	for name, value := range headers {
-		request.Headers.Set(name, value)
-	}
-	raw, err := app.HandleMethod(MethodManagementHandle, mustMarshal(t, request))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var response ManagementResponse
-	decodeResult(t, raw, &response)
-	return response
 }

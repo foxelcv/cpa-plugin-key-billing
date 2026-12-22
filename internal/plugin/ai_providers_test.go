@@ -27,11 +27,6 @@ func TestAIProviderViewsScopeUsageAndRouting(t *testing.T) {
 	if _, err := app.store.SyncKeys([]string{accountTestKeyA, accountTestKeyB}, false); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{accountTestKeyA, accountTestKeyB} {
-		if err := app.store.SetVisitorHistory(billing.CallerScope(key), billing.VisitorHistoryKeyScoped); err != nil {
-			t.Fatal(err)
-		}
-	}
 	app.SetHostCaller(hostCredentialsCaller(`[{"id":"config-a","auth_index":"config-a"},{"id":"config-b","auth_index":"config-b"}]`))
 	callOK(t, app, http.MethodPost, routeCredentialsSync, nil, map[string]any{"credentials": []map[string]any{
 		{"config_ref": billing.CredentialFingerprint("entry-a"), "provider": "codex", "auth_index": "config-a", "type": "codex", "key_preview": "sk-dum…1234", "weight": 2},
@@ -73,7 +68,7 @@ func TestAIProviderViewsScopeUsageAndRouting(t *testing.T) {
 			t.Fatal(err)
 		}
 		response := callAccount(t, app, routeAIProviders, accountTestKeyA, query)
-		var account aiProviderListResponse
+		var account visitorProviderList
 		if err := json.Unmarshal(response.Body, &account); err != nil || response.StatusCode != http.StatusOK || len(account.Providers) != 1 {
 			t.Fatalf("account providers: %s, %v", response.Body, err)
 		}
@@ -81,21 +76,23 @@ func TestAIProviderViewsScopeUsageAndRouting(t *testing.T) {
 		if got.InFlight != 1 {
 			t.Fatalf("account in-flight requests = %d, want 1", got.InFlight)
 		}
-		if got.Ref != refA || got.Usage.Requests != 2 || got.Usage.Failed != 1 || got.Usage.InputTokens != 100 || got.Usage.OutputTokens != 20 || got.Usage.CacheReadTokens != 50 {
+		if got.Type != "codex" || got.Usage.Requests != 2 || got.Usage.Failed != 1 || got.Usage.InputTokens != 100 || got.Usage.OutputTokens != 20 || got.Usage.CacheReadTokens != 50 {
 			t.Fatalf("account usage = %+v", got.Usage)
 		}
+		// Provider rows carry no identifier for a visitor; administrators select them by reference.
 		query.Set("credential_ref", refA)
-		response = callAccount(t, app, routeUsageModels, accountTestKeyA, query)
+		if response = callAccount(t, app, routeUsageModels, accountTestKeyA, query); response.StatusCode != http.StatusBadRequest {
+			t.Fatalf("account model usage by reference = %s", response.Body)
+		}
 		var models struct {
 			Models []billing.ModelUsage `json:"models"`
 		}
-		if err := json.Unmarshal(response.Body, &models); err != nil || response.StatusCode != http.StatusOK || len(models.Models) != 1 || models.Models[0].Requests != 2 {
-			t.Fatalf("account model usage = %s, %v", response.Body, err)
+		callOK(t, app, http.MethodGet, routeUsageModels, query, nil, http.StatusOK, &models)
+		if len(models.Models) != 1 || models.Models[0].Requests != 3 {
+			t.Fatalf("model usage = %+v", models)
 		}
 		query.Set("credential_ref", refB)
-		if response = callAccount(t, app, routeUsageModels, accountTestKeyA, query); response.StatusCode != http.StatusNotFound {
-			t.Fatalf("denied model usage = %s", response.Body)
-		}
+		callOK(t, app, http.MethodGet, routeUsageModels, query, nil, http.StatusOK, nil)
 		query.Del("credential_ref")
 	}
 	if response := callAccount(t, app, routeAIProviders, "sk-untracked", query); response.StatusCode != http.StatusUnauthorized {
@@ -155,7 +152,7 @@ func TestConfigCredentialSyncSurvivesRestartAndRollsBack(t *testing.T) {
 	response = callAccount(t, app, routeRouting, accountTestKeyA, nil)
 	var routing accountRoutingResponse
 	if err := json.Unmarshal(response.Body, &routing); err != nil || response.StatusCode != http.StatusOK ||
-		len(routing.Credentials) != 1 || routing.Credentials[0].ProviderName != "Codex Relay" || routing.Credentials[0].Name != billing.PreviewKey(rawKey) ||
+		len(routing.Credentials) != 1 || routing.Credentials[0].ProviderName != "Codex Relay" || routing.Credentials[0].Name != visitorCredentialCode(billing.CallerScope(accountTestKeyA), "Codex Relay · "+billing.PreviewKey(rawKey)) ||
 		routing.Credentials[0].Status != "active" || len(routing.Warnings) != 0 {
 		t.Fatalf("routing after restart = %+v, response = %+v, err = %v", routing, response, err)
 	}
