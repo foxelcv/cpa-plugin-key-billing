@@ -125,7 +125,7 @@ const authFilesQueries = Object.fromEntries(
   ["admin", "account"].map((role) => [
     role,
     createQuery(m("ui.auth_files"), (files) => {
-      updateAuthFiles(role === "account", files);
+      if (role === "admin") updateAuthFiles(files);
       return files;
     })
   ])

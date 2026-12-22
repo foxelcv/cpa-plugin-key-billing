@@ -162,8 +162,8 @@ async function loadAIBalance(provider) {
 async function queryAIBalance(provider) {
   const owner = adminUIState;
   const task = loadAIBalance(provider);
-  renderAIProviders(false);
-  try { await task; } finally { if (owner === adminUIState) renderAIProviders(false); }
+  renderAIProviders();
+  try { await task; } finally { if (owner === adminUIState) renderAIProviders(); }
 }
 
 function querySelectedAIBalances(providers) {
@@ -201,7 +201,7 @@ async function queryFilteredAIBalances() {
   ];
   if (!providers.length || owner.aiBalanceBatch) return;
   const batch = (owner.aiBalanceBatch = { done: 0, total: providers.length });
-  renderAIProviders(false);
+  renderAIProviders();
   let next = 0;
   try {
     const worker = async () => {
@@ -215,7 +215,7 @@ async function queryFilteredAIBalances() {
     await settleLoads(Array.from({ length: Math.min(AI_BALANCE_BATCH_CONCURRENCY, providers.length) }, worker));
   } finally {
     owner.aiBalanceBatch = null;
-    if (owner === adminUIState) renderAIProviders(false);
+    if (owner === adminUIState) renderAIProviders();
   }
   if (owner === adminUIState && !providers.some((provider) => owner.aiBalanceErrors.has(provider.auth_index)))
     notify(m("ui.balances_updated"));
@@ -236,14 +236,13 @@ function renderAIBalanceRow(balance, fetchedAt) {
   );
 }
 
-function renderAIBalance(provider, account) {
+function renderAIBalance(provider) {
   const owner = adminUIState;
   const status = (text) => el("div", { class: "muted small", text });
   const result = provider.balance;
-  const error = account ? "" : owner.aiBalanceErrors.get(provider.auth_index);
+  const error = owner.aiBalanceErrors.get(provider.auth_index);
   if (!result) {
     if (!aiBalanceUpstream(provider)) return status(m("ui.balance_queries_are_not_supported_for_this_provider"));
-    if (account) return status(m("ui.balance_not_queried"));
     if (owner.aiBalanceLoading.has(provider.auth_index)) return status(m("ui.querying_balance"));
     return error ? el("div", { class: "credential-error", text: error }) : status(m("ui.query_to_check_balance"));
   }

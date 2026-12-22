@@ -124,7 +124,6 @@ function renderVisitorProviders() {
 }
 
 function renderVisitorProvider(provider) {
-  const baseURL = provider.base_url.replace(/^https:\/\//i, "");
   const usage = provider.usage && credentialUsageSummary(provider.usage);
   const balances = provider.balance?.balances || [];
   return el(
@@ -137,13 +136,8 @@ function renderVisitorProvider(provider) {
       el(
         "span",
         { class: "visitor-account-name" },
-        el("b", { class: "visitor-name" + (provider.note ? " mask-blur" : "") }, provider.note || baseURL || m("ui.default_base_url")),
-        el(
-          "span",
-          { class: "visitor-account-meta" },
-          el("span", {}, provider.name || provider.type),
-          provider.key_preview && el("span", { class: "mono mask-blur" }, provider.key_preview)
-        )
+        el("b", { class: "visitor-name" }, maskedLabelText(provider.label)),
+        el("span", { class: "visitor-account-meta" }, el("span", {}, provider.type))
       )
     ),
     el(

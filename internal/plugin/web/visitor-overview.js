@@ -41,7 +41,7 @@ function renderVisitorStatus() {
 function visitorKeyStatus(subscription, tightest) {
   if (subscription.expired) return visitorTag("bad", m("ui.plan_expired"));
   if (subscription.blocked) return visitorTag("bad", m("ui.quota_exhausted"));
-  if (tightest && tightest.percent < 20) return visitorTag("warn", m("visitor.quota_low"));
+  if (tightest && quotaLevel(tightest.percent) === "low") return visitorTag("warn", m("visitor.quota_low"));
   return visitorTag("ok", m("ui.active"));
 }
 
@@ -298,13 +298,11 @@ function renderVisitorAccountFilters(active, disabled, categories) {
 
 function renderVisitorAccountList(accounts, layout) {
   const term = visitorAccountTerm.trim().toLocaleLowerCase();
-  const name = ({ file }) => String(file.note || file.title);
+  const name = ({ file }) => String(file.title);
   const shown = accounts.filter(({ file, state }) => {
     if ((visitorAccountCategory === "disabled") !== (state === "disabled")) return false;
     if (visitorAccountCategory && visitorAccountCategory !== "disabled" && file.category !== visitorAccountCategory) return false;
-    return (
-      !term || [file.note, file.title, file.name, file.quota?.plan].some((value) => String(value || "").toLocaleLowerCase().includes(term))
-    );
+    return (!term || [file.title, file.name, file.quota?.plan].some((value) => String(value || "").toLocaleLowerCase().includes(term)));
   });
   const byName = (a, b) => name(a).localeCompare(name(b), locale());
   // Unknown quotas follow the known ones and accounts that cannot serve come last.
@@ -329,9 +327,9 @@ function visitorAccountButton({ file, state }, className, children) {
     {
       type: "button",
       class: "visitor-tile " + className + (state === "disabled" ? " disabled" : ""),
-      "data-focus": "account-" + file.auth_index,
+      "data-focus": "account-" + file.account_id,
       "aria-haspopup": "dialog",
-      onclick: () => openVisitorAccount(file.auth_index)
+      onclick: () => openVisitorAccount(file.account_id)
     },
     children
   );
@@ -342,13 +340,13 @@ function visitorAccountUsage(file) {
     "span",
     { class: "visitor-account-usage" },
     el("b", {}, visitorMoney(file.usage.cost_usd, file.usage.charged_in)),
-    el("span", {}, accountUsageLabel())
+    el("span", {}, m("visitor.this_key_30_days"))
   );
 }
 
 function visitorAccountStatus({ file, state, windows }) {
-  if (accountUIState.authQuotaLoading.has(file.auth_index)) return m("ui.updating_quotas");
-  if (accountUIState.authQuotaErrors.has(file.auth_index) && !windows.length) return m("visitor.quota_refresh_failed");
+  if (accountUIState.authQuotaLoading.has(file.account_id)) return m("ui.updating_quotas");
+  if (accountUIState.authQuotaErrors.has(file.account_id) && !windows.length) return m("visitor.quota_refresh_failed");
   if (state === "disabled") return m("ui.disabled");
   return file.quota_supported ? m("visitor.quota_not_queried") : m("visitor.quota_not_supported");
 }
@@ -407,7 +405,7 @@ function renderVisitorAccountTableHead() {
   return el(
     "div",
     { class: "visitor-account-row head", "aria-hidden": "true" },
-    [m("visitor.account"), m("visitor.short_window"), m("visitor.long_window"), accountUsageLabel(), ""].map((label) =>
+    [m("visitor.account"), m("visitor.short_window"), m("visitor.long_window"), m("visitor.this_key_30_days"), ""].map((label) =>
       el("span", {}, label)
     )
   );

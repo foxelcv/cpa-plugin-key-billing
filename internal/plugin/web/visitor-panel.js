@@ -1,5 +1,5 @@
 // kind is "account" or "request"; an account opened from a request keeps the request to go back to.
-const visitorPanel = { kind: "", index: "", entry: null, back: null, window: "", history: null, day: null, error: "", ticket: 0 };
+const visitorPanel = { kind: "", account: "", entry: null, back: null, window: "", history: null, day: null, error: "", ticket: 0 };
 
 function closeVisitorPanel() { if ($("visitor-panel").open) $("visitor-panel").close(); }
 
@@ -15,9 +15,16 @@ function openVisitorRequest(entry) {
   showVisitorPanel();
 }
 
-function openVisitorAccount(index) {
+function openVisitorAccount(account) {
   const back = $("visitor-panel").open && visitorPanel.kind === "request" ? visitorPanel.entry : visitorPanel.back;
-  Object.assign(visitorPanel, { kind: "account", index, back: $("visitor-panel").open ? back : null, history: null, day: null, error: "" });
+  Object.assign(visitorPanel, {
+    kind: "account",
+    account,
+    back: $("visitor-panel").open ? back : null,
+    history: null,
+    day: null,
+    error: ""
+  });
   renderVisitorAccountPanel(true);
   showVisitorPanel();
   guard(loadVisitorAccount);
@@ -29,16 +36,16 @@ function openVisitorAccount(index) {
     guard(() => refreshAuthQuota(file, true));
 }
 
-function visitorPanelFile() { return authFilesQueries.account.value?.find((file) => file.auth_index === visitorPanel.index); }
+function visitorPanelFile() { return authFilesQueries.account.value?.find((file) => file.account_id === visitorPanel.account); }
 
 async function loadVisitorAccount() {
   const ticket = ++visitorPanel.ticket;
-  const index = visitorPanel.index;
-  const day = new URLSearchParams({ auth_index: index, ...recentTimeRange("24h") });
+  const query = { account_id: visitorPanel.account };
+  const day = new URLSearchParams({ ...query, ...recentTimeRange("24h") });
   visitorPanel.error = "";
   try {
     const [history, models] = await Promise.all([
-      accountAPI("/auth-files/history?auth_index=" + encodeURIComponent(index)),
+      accountAPI("/auth-files/history?" + new URLSearchParams(query)),
       accountAPI("/usage/models?" + day)
     ]);
     if (ticket === visitorPanel.ticket) Object.assign(visitorPanel, { history, day: models.models });
@@ -77,10 +84,10 @@ function renderVisitorAccountPanel(opening = false) {
   const others = visitorAccounts().filter(({ state }) => state !== "disabled");
   const filter = credentialForAccount(file);
   const observed = quotas.find((window) => String(window.name) === visitorPanel.window)?.row.observed_at || file.quota?.fetched_at;
-  const loading = accountUIState.authQuotaLoading.has(file.auth_index);
+  const loading = accountUIState.authQuotaLoading.has(file.account_id);
   fillVisitorPanel({
     icon: authProviderIcon(file.category),
-    title: file.note || file.title,
+    title: file.title,
     masked: true,
     pills: others.length > 1 && others.map(({ file: other }) => renderVisitorPanelPill(other, file)),
     body: [
@@ -127,33 +134,25 @@ function renderVisitorPanelPill(file, current) {
     {
       type: "button",
       class: "visitor-tile visitor-pill",
-      "data-focus": "pill-" + file.auth_index,
+      "data-focus": "pill-" + file.account_id,
       "aria-pressed": String(file === current),
-      onclick: () => { if (file !== current) openVisitorAccount(file.auth_index); }
+      onclick: () => { if (file !== current) openVisitorAccount(file.account_id); }
     },
     authProviderIcon(file.category),
-    el("span", { class: "mask-blur", text: String(file.note || file.title).split("@")[0] })
+    el("span", { class: "mask-blur", text: String(file.title).split("@")[0] })
   );
 }
 
 function renderVisitorPanelQuota(account, names) {
   const { file, windows } = account;
   const window = windows.find((item) => String(item.name) === visitorPanel.window);
-  const error = accountUIState.authQuotaErrors.get(file.auth_index);
+  const error = accountUIState.authQuotaErrors.get(file.account_id);
   const row = window?.row;
-  const estimate = showAuthEstimates(true) && row?.estimate;
-  const own = resources.account.profile.value?.visitor_history === "key_scoped";
   const facts = window
     ? [
-        [m("ui.quota_used"), window.percent == null ? "—" : (100 - window.percent).toFixed(0) + "%", quotaAmount(row)],
+        [m("ui.quota_used"), window.percent == null ? "—" : (100 - window.percent).toFixed(0) + "%"],
         [m("visitor.reset_time"), ...quotaResetFact(window)],
-        row.usage && [
-          own ? m("visitor.this_key_period") : m("visitor.period_usage"),
-          quotaMoney(row.usage),
-          tokens(row.usage.tokens) + " Token"
-        ],
-        estimate && [m("visitor.full_estimate"), quotaMoney(estimate.full), tokens(estimate.full.tokens) + " Token"],
-        estimate?.own_share != null && [m("visitor.this_key_share"), (estimate.own_share * 100).toFixed(0) + "%"]
+        row.usage && [m("visitor.this_key_period"), quotaMoney(row.usage), tokens(row.usage.tokens) + " Token"]
       ].filter(Boolean)
     : [];
   return visitorCard(m("ui.quota"), {
@@ -229,7 +228,7 @@ function renderVisitorPanelUsage() {
   const pending = visitorPanel.error ? "—" : "…";
   const label = (metric, period) => m("ui.join", { v0: metric, v1: DISPLAY_SEPARATOR, v2: period });
   return visitorCard(m("visitor.usage"), {
-    extra: visitorNote(accountUsageLabel()),
+    extra: visitorNote(m("visitor.this_key_30_days")),
     bodyClass: "visitor-triple",
     body: [
       visitorCell(label(m("ui.cost"), hours), today ? visitorMoney(today.cost, today.chargedIn) : pending),
@@ -251,6 +250,7 @@ function renderVisitorPanelPeriods() {
   const periods = [...window.periods].reverse();
   const range = (period) => quotaPeriodRange(new Date(period.start), new Date(period.end || period.reset_at));
   const used = (period) => Math.min(100, period.used_percent);
+  const ownUsage = (value) => m("visitor.this_key_value", { v0: value });
   const title = m("visitor.past_periods");
   return visitorCard([title, visitorNote(window.name || visitorPanel.window)], {
     extra: visitorNote(m("visitor.quota_used_share")),
@@ -268,7 +268,7 @@ function renderVisitorPanelPeriods() {
           maximum: 100,
           height: 170,
           selected: periods.findIndex((period) => !period.end),
-          detail: (point) => quotaMoney(point.usage) + DISPLAY_SEPARATOR + tokens(point.usage.tokens) + " Token"
+          detail: (point) => ownUsage(quotaMoney(point.usage) + DISPLAY_SEPARATOR + tokens(point.usage.tokens) + " Token")
         }
       ),
       el(
@@ -279,7 +279,7 @@ function renderVisitorPanelPeriods() {
           "div",
           { class: "visitor-table-scroll" },
           visitorTable(
-            [m("visitor.period"), m("ui.quota_used"), m("ui.tokens"), m("ui.cost"), m("ui.status")],
+            [m("visitor.period"), m("ui.quota_used"), ownUsage(m("ui.tokens")), ownUsage(m("ui.cost")), m("ui.status")],
             window.periods.map((period) => {
               const [tone, reason] = QUOTA_PERIOD_ENDS[period.end_reason] || ["ok", "ui.quota_period_running"];
               return [
@@ -300,11 +300,11 @@ function renderVisitorPanelPeriods() {
 function renderVisitorPanelModels(file) {
   const { history } = visitorPanel;
   if (!(history?.usage.requests > 0)) return null;
-  const state = modelUsage(true, { auth_index: file.auth_index, from: history.from, to: history.to });
+  const state = modelUsage(true, { ...authFileQuery(file, true), from: history.from, to: history.to });
   if (!state.models && !state.error) state.task.then(() => { if (visitorPanel.history === history) renderVisitorAccountPanel(); });
   const models = [...(state.models || [])].sort((a, b) => b.cost_usd - a.cost_usd);
   return visitorCard(m("visitor.model_usage"), {
-    extra: visitorNote(accountUsageLabel()),
+    extra: visitorNote(m("visitor.this_key_30_days")),
     bodyClass: "flush",
     body: state.models
       ? el(
@@ -463,7 +463,7 @@ function renderVisitorSource(entry) {
             {
               type: "button",
               class: "visitor-tile visitor-cell visitor-source-account",
-              onclick: () => openVisitorAccount(file.auth_index)
+              onclick: () => openVisitorAccount(file.account_id)
             },
             identity
           )
