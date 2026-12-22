@@ -3,6 +3,7 @@ package plugin
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -109,7 +110,7 @@ func TestVisitorUsageQueriesReadTheSameUsage(t *testing.T) {
 			period := item.(map[string]any)
 			query := url.Values{}
 			for name, value := range period["usage_query"].(map[string]any) {
-				query.Set(name, value.(string))
+				query.Set(name, fmt.Sprint(value))
 			}
 			models := visitorJSON(t, app, routeUsageModels, accountTestKeyA, query)["models"].([]any)
 			if len(models) != 1 || models[0].(map[string]any)["input_tokens"] != period["usage"].(map[string]any)["tokens"] {

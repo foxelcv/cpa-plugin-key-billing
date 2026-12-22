@@ -1514,6 +1514,7 @@ VISITOR_QUOTA_ROW_FIELDS = ("label", "group_label", "label_message", "group_mess
                             "reset_at", "window_seconds", "observed_at", "meter")
 VISITOR_PERIOD_FIELDS = ("start", "end", "reset_at", "end_reason", "used_percent", "plans")
 VISITOR_PROVIDER_FIELDS = ("provider", "type", "disabled", "in_flight", "usage", "balance")
+VISITOR_BALANCE_PARTS = ("ui.balance_topped_up_value", "ui.balance_granted_value", "ui.balance_cash_value", "ui.balance_voucher_value")
 VISITOR_EVENT_FIELDS = (
     "id", "at", "credential", "provider", "executor_type", "upstream_model", "response_model", "billing_model", "reasoning_effort",
     "service_tier", "effective_service_tier", "response_service_tier", "failed", "latency_ms", "ttft_ms", "accounting_quality",
@@ -1588,7 +1589,7 @@ def visitor_window_usage(scope, auth_index, usage_query):
     rows = visitor_model_rows(scope, auth_index, query)
     total = credential_usage(rows)
     return {"usage": {"tokens": total["input_tokens"] + total["output_tokens"], "cost_usd": total["cost_usd"], "charged_in": total["charged_in"]},
-            "usage_query": {**query, "account_id": visitor_account_id(scope, auth_index)}}
+            "usage_query": {**query, "account_id": visitor_account_id(scope, auth_index), "quota": True}}
 
 
 def visitor_quota(scope, auth_index, quota):
@@ -1675,9 +1676,14 @@ def visitor_provider_label(scope, item):
     return visitor_credential_label(scope, name if not account or account.lower() == name.lower() else name + " · " + account)
 
 
+def visitor_balance(balance):
+    return balance and {**balance, "balances": [
+        {**item, "parts": [part for part in item.get("parts", []) if part["label"] in VISITOR_BALANCE_PARTS]} for item in balance["balances"]]}
+
+
 def visitor_provider_views(index, query):
     scope = LIVE_KEYS[index]["scope"]
-    return [{**pick(item, VISITOR_PROVIDER_FIELDS), "label": visitor_provider_label(scope, item)}
+    return [{**pick(item, VISITOR_PROVIDER_FIELDS), "balance": visitor_balance(item["balance"]), "label": visitor_provider_label(scope, item)}
             for item in configured_provider_views(query, index)]
 
 

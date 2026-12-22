@@ -54,7 +54,7 @@ function page(role = "account", answers = {}) {
   window.parent = window;
   const context = vm.createContext({
     window, document, URL, URLSearchParams, console, crypto, location: { search: "", hash: "" }, history: { replaceState() {} },
-    NodeFilter: {}, CustomEvent: class {}, MutationObserver: class { observe() {} }, ResizeObserver: class { observe() {} },
+    NodeFilter: {}, HTMLElement: class {}, CustomEvent: class {}, MutationObserver: class { observe() {} }, ResizeObserver: class { observe() {} },
     matchMedia: window.matchMedia, setTimeout, clearTimeout, BILLING_MESSAGES: catalogs,
     localStorage: { getItem: () => null, setItem() {} }, sessionStorage: { getItem: () => null, setItem() {} },
     record(base, method, path) {
@@ -69,8 +69,7 @@ function page(role = "account", answers = {}) {
   const top = (kinds) => scripts.flatMap(({ source, body }) => body.filter(({ type }) => kinds.includes(type)).map(({ start, end }) => source.slice(start, end)));
   run(top(["FunctionDeclaration"]).join("\n"));
   run("el = element; actionIcon = authProviderIcon = providerIcon = (name) => element('icon', { name });");
-  // Declarations that need a real document stay unset, which no test here reads.
-  for (const code of top(["VariableDeclaration", "ClassDeclaration"])) { try { run(code); } catch (_) {} }
+  for (const code of top(["VariableDeclaration", "ClassDeclaration"])) run(code);
   run(`
     api = (method, path) => record("host", method, path.replace(ACCOUNT_BASE, "visitor:").replace(PLUGIN_BASE, "admin:"));
     renderPage = renderToolbar = updateRefreshControls = closeHoverTooltip = refreshHoverTooltip = notify = () => {};
@@ -101,11 +100,12 @@ function find(value, match) {
 }
 const withClass = (value, name) => find(value, ({ attrs }) => String(attrs?.class || "").split(" ").includes(name));
 
-function overview({ subscription = unbound, files = [visitorAccount()], limit = 0, current = 1 } = {}) {
+function overview({ subscription = unbound, files = [visitorAccount()], limit = 0, current = 1, error = "" } = {}) {
   const p = page();
   p.run('currentTab = "overview"');
   p.set("resources.account.subscription.value", { subscription, concurrency: { limit, current } });
   p.set("authFilesQueries.account.value", files);
+  p.set("authFilesQueries.account.error", error);
   p.call("renderVisitorQuota");
   return p.target("visitor-quota").children;
 }
@@ -220,6 +220,29 @@ test("an overview without a plan or any account quota stays calm", () => {
     assert.match(text(card), /Concurrency\s+1\s+\/\s+3/);
     assert.doesNotMatch(text(card), /No plan|Unlimited/);
   }
+});
+
+test("without a plan, quotas per model group stand in for general ones", () => {
+  const row = (group_label, remaining_percent, extra) => ({ ...weekly(remaining_percent), group_label, ...extra });
+  const account = (id, ...quota) => visitorAccount({ account_id: id, category: "antigravity" }, { plan: "Pro", quota });
+  const files = [account(ID, row("Gemini Models", 80), row("Claude & GPT Models", 30), row("Other", null))];
+  const [card] = overview({ files });
+  assert.match(text(card), /Claude.* Weekly limit.* 30 %.*Scope Antigravity Pro.*Gemini.* Weekly limit.* 80 %/);
+  assert.doesNotMatch(text(card), /No account quota|Other|Account weekly quota/);
+  const several = text(overview({ files: [...files, account(OTHER_ID, row("Gemini Models", 40), row("Claude & GPT Models", 90))] }));
+  assert.match(several, / 60 %.*Average of 2 accounts.* 60 %/);
+  const monthly = weekly(55, { label: "Monthly limit", label_message: { message_key: "backend.monthly_limit" }, window_seconds: 30 * 86400 });
+  assert.match(text(overview({ files: [visitorAccount({}, { quota: [monthly] })] })), /Monthly limit.*55 %/);
+  assert.match(text(overview({ files: [visitorAccount({}, { quota: [weekly(40), row("Gemini Models", 5)] })] })), /^(?!.* 5 %).*40 %/);
+});
+
+test("without a plan the concurrency outlives accounts that fail to load", () => {
+  const [card, ...others] = overview({ files: null, error: "host unavailable", limit: 3 });
+  assert.equal(others.length, 0);
+  assert.match(text(card), /Concurrency\s+1\s+\/\s+3.*Failed to load data/);
+  assert.doesNotMatch(text(card), /No account quota/);
+  assert.match(text(overview({ error: "host unavailable" })), /40 %/, "a failed refresh keeps what was read");
+  assert.equal(withClass(overview({ files: null }), "visitor-skeleton").length, 1);
 });
 
 test("a bound plan keeps its block, its count of accounts and its concurrency", () => {

@@ -208,16 +208,20 @@ func (row quotaRow) currentPeriod(histories []quotaWindowHistory, now time.Time)
 	return billing.QuotaWindowPeriod{Start: resetAt.Add(-time.Duration(row.WindowSeconds) * time.Second), ResetAt: resetAt}, true
 }
 
-func (row quotaRow) usageQuery(credential quotaCredential, period billing.QuotaWindowPeriod, now time.Time, exclusive []string) billing.UsageQuery {
-	end := period.End
+// A period may have started before the 30 days, where the usage of one key stops.
+func (row quotaRow) usageQuery(scope string, credential quotaCredential, period billing.QuotaWindowPeriod, now time.Time, exclusive []string) billing.UsageQuery {
+	from, end := period.Start, period.End
 	if end.IsZero() {
 		end = now
+	}
+	if earliest := now.Add(-quotaHistoryRange); scope != "" && from.Before(earliest) {
+		from = earliest
 	}
 	models := row.Meter.Models
 	if len(models.Include) == 0 {
 		models.Exclude = exclusive
 	}
-	return billing.UsageQuery{From: period.Start, To: end, AuthIndex: credential.authIndex, Provider: credential.provider, ModelMatch: models}
+	return billing.UsageQuery{From: from, To: end, AuthIndex: credential.authIndex, Provider: credential.provider, ModelMatch: models}
 }
 
 func exclusiveModels(rows []quotaRow) []string {
@@ -254,7 +258,7 @@ func (a *App) attachQuotaUsage(scope string, quotas map[quotaCredential]*authFil
 		exclusive := exclusiveModels(quota.Quota)
 		for i := range quota.Quota {
 			if period, ok := quota.Quota[i].currentPeriod(histories, now); ok {
-				queries = append(queries, quota.Quota[i].usageQuery(credential, period, now, exclusive))
+				queries = append(queries, quota.Quota[i].usageQuery(scope, credential, period, now, exclusive))
 				rows = append(rows, &quota.Quota[i])
 			}
 		}
@@ -297,7 +301,7 @@ type quotaPeriodView struct {
 	UsageQuery  billing.UsageQuery     `json:"usage_query"`
 }
 
-// Each listed period carries its whole usage, even from before the 30 days.
+// Each listed period carries its whole usage, even from before the 30 days. One key's usage stops there.
 func (a *App) readAuthFileHistory(credential quotaCredential, scope string) (authFileHistoryResponse, error) {
 	now := a.store.Now()
 	response := authFileHistoryResponse{From: now.Add(-quotaHistoryRange), To: now, Windows: []quotaWindowView{}}
@@ -323,7 +327,7 @@ func (a *App) readAuthFileHistory(credential quotaCredential, scope string) (aut
 			if !period.EndsAfter(response.From) {
 				break
 			}
-			query := history.row.usageQuery(credential, period, now, exclusive)
+			query := history.row.usageQuery(scope, credential, period, now, exclusive)
 			window.Periods = append(window.Periods, quotaPeriodView{Start: period.Start, End: period.End, ResetAt: period.ResetAt,
 				EndReason: period.EndReason, UsedPercent: period.UsedPercent, Plans: period.Plans, UsageQuery: query})
 			queries = append(queries, query)

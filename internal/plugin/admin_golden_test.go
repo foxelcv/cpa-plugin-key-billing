@@ -128,7 +128,10 @@ func TestAdminResponsesUnchanged(t *testing.T) {
 		})
 		body = strings.ReplaceAll(body, databasePath, "<database>")
 		body = strings.ReplaceAll(body, windowID, "<window>")
-		fmt.Fprintf(&got, "%s %s?%s\n%d %v\n%s\n\n", tc.method, tc.path, tc.query.Encode(), response.StatusCode, response.Headers, body)
+		if got.Len() > 0 {
+			got.WriteString("\n")
+		}
+		fmt.Fprintf(&got, "%s %s?%s\n%d %v\n%s\n", tc.method, tc.path, tc.query.Encode(), response.StatusCode, response.Headers, body)
 	}
 	for _, endpoint := range managementEndpoints {
 		if endpoint.method == http.MethodGet && !covered["GET "+endpoint.path] {

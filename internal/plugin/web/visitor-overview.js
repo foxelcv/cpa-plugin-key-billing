@@ -8,33 +8,48 @@ const VISITOR_CARD_WINDOWS = 4;
 let visitorAccountCategory = "";
 let visitorAccountTerm = "";
 
-function visitorUsableAccounts() { return visitorAccounts().filter(({ state }) => state !== "disabled" && state !== "unavailable"); }
+// Any reachable account can serve the key, so a pool is their mean, spent ones included, rather than its weakest account.
+function visitorPool(name, windows) {
+  const resets = windows.map((window) => window.resetAt).filter(Number.isFinite);
+  return {
+    name,
+    percent: windows.reduce((sum, window) => sum + window.percent, 0) / windows.length,
+    resetAt: resets.length ? Math.min(...resets) : NaN,
+    seconds: windows[0].seconds,
+    pooled: windows.length,
+    scope: m("visitor.account_average", { count: windows.length }),
+    averaged: true
+  };
+}
 
-// Any reachable account can serve the key, so a pool is their mean rather than its weakest account.
-function visitorQuotaPools() {
-  const accounts = visitorUsableAccounts();
+function visitorGeneralPools(accounts) {
   return VISITOR_POOLS.flatMap(({ seconds, name }) => {
     const windows = accounts.flatMap(({ general }) => general.filter((window) => window.seconds === seconds).slice(0, 1));
-    if (!windows.length) return [];
-    const resets = windows.map((window) => window.resetAt).filter(Number.isFinite);
-    return {
-      name,
-      percent: windows.reduce((sum, window) => sum + window.percent, 0) / windows.length,
-      resetAt: resets.length ? Math.min(...resets) : NaN,
-      seconds,
-      pooled: windows.length,
-      averaged: true
-    };
+    return windows.length ? visitorPool(name, windows) : [];
   });
+}
+
+// Some accounts only have quotas per model group or for other periods, which keep their own names.
+function visitorNamedPools(accounts) {
+  const pools = new Map();
+  for (const window of accounts.flatMap(({ windows }) => windows)) {
+    const name = String(window.name);
+    if (window.percent != null) pools.set(name, [...(pools.get(name) || []), window]);
+  }
+  return [...pools.values()].map((windows) => visitorPool(windows[0].name, windows));
 }
 
 // The plan's own windows lead, tightest first; without a plan the account pools do.
 function visitorQuotas(subscription) {
   const tightest = (a, b) => a.percent - b.percent;
+  const accounts = visitorAccounts().filter(({ state }) => state !== "disabled" && state !== "unavailable");
   const windows = subscriptionQuotaWindows(subscription).sort(tightest);
-  if (windows.length) return [...windows, ...visitorQuotaPools()];
-  // A lone account keeps its pace; an average of several has none.
-  return visitorQuotaPools().map((pool) => ({ ...pool, averaged: pool.pooled > 1 })).sort(tightest);
+  const general = visitorGeneralPools(accounts);
+  if (windows.length) return [...windows, ...general];
+  // A lone account is worth naming and keeps its pace; an average of several has none.
+  const only = accounts.length === 1 && { scope: visitorAccountMeta(accounts[0].file) };
+  return (general.length ? general : visitorNamedPools(accounts)).map((pool) => ({ ...pool, ...only, averaged: pool.pooled > 1 }))
+    .sort(tightest);
 }
 
 // The header keeps the key's state in view on every page.
@@ -53,8 +68,9 @@ function visitorKeyStatus(subscription, tightest) {
 function renderVisitorQuota() {
   const target = $("visitor-quota");
   const data = resources.account.subscription;
-  // Without a plan the account pools are the quota, so they load before anything shows.
-  if (visitorPending(target, data.value?.subscription.unlimited ? [data, authFilesQueries.account] : [data], [330])) return;
+  // Without a plan the account pools are the quota, so they load before anything shows. Concurrency does not depend on them.
+  const accounts = authFilesQueries.account;
+  if (visitorPending(target, data.value?.subscription.unlimited && !accounts.error ? [data, accounts] : [data], [330])) return;
   const { subscription, concurrency } = data.value;
   const unbound = subscription.unlimited === true;
   const [main, ...rest] = visitorQuotas(subscription);
@@ -72,17 +88,18 @@ function renderVisitorQuota() {
       ],
       bodyClass: "visitor-quota-cells" + (rest.length === 1 ? " pair" : ""),
       body: !main
-        ? unbound ? el("div", { class: "visitor-cell visitor-none" }, m("visitor.no_account_quota")) : visitorCell(m("ui.quota"), "—")
+        ? unbound
+          ? el(
+              "div",
+              { class: "visitor-cell visitor-none" },
+              accounts.value === null ? m("ui.failed_to_load_data") : m("visitor.no_account_quota")
+            )
+          : visitorCell(m("ui.quota"), "—")
         : [
             renderMainQuota(main, subscription),
             rest.length === 1
               ? renderMainQuota(rest[0], subscription)
-              : rest.length > 0 &&
-                el(
-                  "div",
-                  { class: "visitor-quota-side" + (rest.length > 3 ? " dense" : "") },
-                  rest.map((window) => renderSideQuota(window, subscription))
-                )
+              : rest.length > 0 && el("div", { class: "visitor-quota-side" + (rest.length > 3 ? " dense" : "") }, rest.map(renderSideQuota))
           ]
     }),
     ...(unbound ? [] : [renderVisitorPlan(subscription, concurrency)])
@@ -91,12 +108,6 @@ function renderVisitorQuota() {
 
 function visitorConcurrency({ current, limit }) { return [int(current), el("small", {}, DISPLAY_SLASH, limit > 0 ? int(limit) : "∞")]; }
 
-// Without a plan a key's only account is worth naming; everywhere else an average says how many accounts it covers.
-function visitorPoolScope(window, subscription) {
-  const accounts = subscription.unlimited ? visitorUsableAccounts() : [];
-  return accounts.length === 1 ? visitorAccountMeta(accounts[0].file) : m("visitor.account_average", { count: window.pooled });
-}
-
 function renderMainQuota(window, subscription) {
   const facts = [
     ...(window.limits || []).map((limit) => [
@@ -104,7 +115,7 @@ function renderMainQuota(window, subscription) {
       limit.remaining,
       m("visitor.of_value", { v0: limit.limit })
     ]),
-    window.pooled && [m("visitor.scope"), visitorPoolScope(window, subscription)],
+    window.pooled && [m("visitor.scope"), window.scope],
     [window.pooled ? m("visitor.next_reset") : m("visitor.reset_time"), ...quotaResetFact(window)]
   ].filter(Boolean);
   return el(
@@ -121,10 +132,10 @@ function renderMainQuota(window, subscription) {
   );
 }
 
-function renderSideQuota(window, subscription) {
+function renderSideQuota(window) {
   const limits = window.limits || [];
   const amount = (limit) => limit.remaining + DISPLAY_SLASH + limit.limit;
-  const single = limits.length === 1 ? amount(limits[0]) : window.pooled ? visitorPoolScope(window, subscription) : "";
+  const single = limits.length === 1 ? amount(limits[0]) : window.scope || "";
   return visitorQuotaCell(window, {
     foot: [el("span", {}, single), el("span", {}, quotaResetText(window))],
     limits: limits.length > 1 && limits.map((limit) => [limit.label, amount(limit)])

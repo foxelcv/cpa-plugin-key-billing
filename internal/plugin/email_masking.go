@@ -101,6 +101,7 @@ func maskAPIKeyPayload(payload any) (any, bool) {
 		return value, true
 	case visitorProviderList:
 		for i := range value.Providers {
+			value.Providers[i].Provider = maskEmails(value.Providers[i].Provider)
 			value.Providers[i].Label = maskEmails(value.Providers[i].Label)
 		}
 		return value, true

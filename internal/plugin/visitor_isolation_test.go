@@ -313,7 +313,7 @@ func TestVisitorQuotaOmitsAccountTotals(t *testing.T) {
 				}
 			}
 			query, _ := row["usage_query"].(map[string]any)
-			if names := slices.Sorted(maps.Keys(query)); !slices.Equal(names, []string{"account_id", "from", "to"}) || query["account_id"] != id {
+			if names := slices.Sorted(maps.Keys(query)); !slices.Equal(names, []string{"account_id", "from", "quota", "to"}) || query["account_id"] != id {
 				t.Errorf("%s usage query = %v", source, query)
 			}
 		}
@@ -552,6 +552,7 @@ func TestMaskEmailsDefaultsOn(t *testing.T) {
 	for setting, masked := range map[string]bool{"": true, "mask_api_key_view_emails: true\n": true, "mask_api_key_view_emails: false\n": false} {
 		app := newTestApp(t)
 		t.Cleanup(app.Shutdown)
+		app.SetHostCaller(fixtureHost(t))
 		raw, err := app.HandleMethod(MethodPluginRegister, mustMarshal(t, LifecycleRequest{ConfigYAML: []byte(
 			setting + "state_file: \"" + filepath.Join(t.TempDir(), "state.db") + "\"\n")}))
 		if err != nil {
@@ -567,6 +568,13 @@ func TestMaskEmailsDefaultsOn(t *testing.T) {
 		profile := callVisitor(t, app, routeProfile, accountTestKeyA, nil, nil)
 		if got := !strings.Contains(string(profile.Body), "owner@example.com"); got != masked {
 			t.Errorf("config %q masks emails: %t, want %t", setting, got, masked)
+		}
+		callOK(t, app, http.MethodPost, routeCredentialsSync, nil, map[string]any{"credentials": []map[string]any{
+			{"config_ref": billing.CredentialFingerprint("entry-team"), "provider": "openai-compatible-team@example.com", "type": "openai-compatibility",
+				"name": "team@example.com", "auth_index": "dummy-index-team", "key_preview": "sk-dummy-team-key"}}}, http.StatusOK, nil)
+		providers := callVisitor(t, app, routeAIProviders, accountTestKeyA, nil, nil)
+		if got := !strings.Contains(string(providers.Body), "team@example.com"); got != masked || !strings.Contains(string(providers.Body), "m@example.com") {
+			t.Errorf("config %q masks provider emails: %t, want %t: %s", setting, got, masked, providers.Body)
 		}
 	}
 }

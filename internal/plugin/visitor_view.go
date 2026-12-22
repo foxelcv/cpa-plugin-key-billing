@@ -125,18 +125,20 @@ type visitorUsageTotal struct {
 	ChargedIn billing.Currency `json:"charged_in,omitempty"`
 }
 
-// visitorUsageQuery is a /usage/models query, which the page passes back as it is.
+// visitorUsageQuery is a /usage/models query, which the page passes back as it is. Quota marks a quota window, whose usage
+// leaves out what other providers served on the same auth index.
 type visitorUsageQuery struct {
 	From      time.Time `json:"from"`
 	To        time.Time `json:"to"`
 	Include   []string  `json:"include,omitempty"`
 	Exclude   []string  `json:"exclude,omitempty"`
 	AccountID string    `json:"account_id"`
+	Quota     bool      `json:"quota"`
 }
 
 func newVisitorUsageQuery(scope string, query billing.UsageQuery) visitorUsageQuery {
 	return visitorUsageQuery{From: query.From, To: query.To, Include: query.Include, Exclude: query.Exclude,
-		AccountID: visitorAccountID(scope, query.AuthIndex)}
+		AccountID: visitorAccountID(scope, query.AuthIndex), Quota: true}
 }
 
 type visitorQuota struct {

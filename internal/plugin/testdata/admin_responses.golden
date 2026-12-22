@@ -217,4 +217,3 @@ POST /keys/label?view=1
 GET /plugin-logs?
 200 map[Content-Type:[application/json; charset=utf-8]]
 {"entries":[{"id":4,"at":"2026-03-10T12:00:00Z","level":"info","message":"CLIProxyAPI API keys synced: 2 added, 0 deleted"},{"id":3,"at":"2026-03-10T12:00:00Z","level":"info","message":"Updated models.dev reference prices for 7 models"},{"id":2,"at":"2026-03-10T12:00:00Z","level":"info","message":"Syncing reference prices from models.dev"},{"id":1,"at":"2026-03-10T12:00:00Z","level":"info","message":"Loaded billing database: <database>, 0 API keys, 0 subscription plans, 0 request events, enabled"}],"level_counts":{"info":4}}
-
