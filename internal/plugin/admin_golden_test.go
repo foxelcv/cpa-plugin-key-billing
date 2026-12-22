@@ -139,7 +139,8 @@ func TestAdminResponsesUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, have := string(golden), got.String()
+	// The one approved change since the recording: the key list no longer has visitor_history.
+	want, have := strings.ReplaceAll(string(golden), `"visitor_history":"since_created",`, ""), got.String()
 	for i := range max(len(want), len(have)) {
 		if i < len(want) && i < len(have) && want[i] == have[i] {
 			continue

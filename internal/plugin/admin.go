@@ -321,20 +321,6 @@ func (a *App) deleteKeys(req ManagementRequest) ManagementResponse {
 	return JSONResponse(http.StatusOK, map[string]any{"deleted": deleted})
 }
 
-func (a *App) setKeyVisitorHistory(req ManagementRequest) ManagementResponse {
-	var body struct {
-		Scope          string `json:"scope"`
-		VisitorHistory string `json:"visitor_history"`
-	}
-	if errDecode := decodeStrict(req.Body, &body); errDecode != nil {
-		return errorResponse(errDecode)
-	}
-	if errSet := a.store.SetVisitorHistory(body.Scope, body.VisitorHistory); errSet != nil {
-		return errorResponse(errSet)
-	}
-	return JSONResponse(http.StatusOK, struct{}{})
-}
-
 // The UI supplies the configured keys; only their hashes and masks are retained.
 func (a *App) syncKeys(req ManagementRequest) ManagementResponse {
 	var body struct {
