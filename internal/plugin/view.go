@@ -29,13 +29,27 @@ func validCredentialFilterToken(value string) bool {
 	return err == nil
 }
 
-func resolveCredentialFilter(scope, token string, credentials []string) (string, bool) {
-	for _, credential := range credentials {
-		if credentialFilterToken(scope, credential) == token {
-			return credential, true
-		}
+// resolveCredentialFilter finds the credential a token names anywhere in the retained history, so a filter
+// outlives the selected range. It returns "" with a failure, never as a credential: an empty filter matches everything.
+func (a *App) resolveCredentialFilter(access viewAccess, token string) (string, ManagementResponse) {
+	invalid := viewJSONError(access, http.StatusBadRequest, "invalid_filter", "Invalid credential filter; refresh the page")
+	if !validCredentialFilterToken(token) {
+		return "", invalid
 	}
-	return "", false
+	credentials, err := a.store.UsageCredentials(access.usageScope(), billing.UsageQuery{From: time.Unix(0, 0)})
+	if err != nil {
+		return "", viewErrorResponse(access, err)
+	}
+	for _, credential := range credentials {
+		if credentialFilterToken(access.Scope, credential) != token {
+			continue
+		}
+		if strings.TrimSpace(credential) == "" {
+			return "", invalid
+		}
+		return credential, ManagementResponse{}
+	}
+	return "", viewJSONError(access, http.StatusBadRequest, "expired_filter", "Credential filter expired; refresh the page")
 }
 
 func credentialFilterOptions(scope string, credentials []string, counts map[string]int) []billing.CredentialFilterOption {
