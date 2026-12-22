@@ -69,6 +69,7 @@ func DefaultConfig() Config {
 		StateFile:                 DefaultStateFile,
 		RequestEventRetentionDays: 365,
 		CNYPerUSD:                 DefaultExchangeRate,
+		MaskAPIKeyViewEmails:      true,
 		Routing:                   RoutingConfig{Strategy: "round-robin", SessionAffinityTTL: "1h"},
 		ScrubLegacyPlaintext:      ScrubLegacyPlaintextOnce,
 	}

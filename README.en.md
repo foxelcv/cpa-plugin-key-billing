@@ -56,7 +56,7 @@ plugins:
       allow_unpriced_models: false # Admit unpriced models and record usage at zero cost
       cny_per_usd: 7 # CNY per USD
       request_event_retention_days: 365 # History retention in days; shortening deletes older records
-      mask_api_key_view_emails: false # Mask email addresses in API key account views
+      mask_api_key_view_emails: true # Mask email addresses in API key account views (default); false: show them in full
       allow_api_key_quota_reset: false # Let users reset accessible Codex / Claude auth file quotas using upstream resets
       scrub_legacy_plaintext: "once" # once (default): rebuild the database once on the first open to remove legacy plaintext API keys left in freed space by builds before schema 35; off: never rebuild
       routing:
