@@ -202,6 +202,16 @@ test("a single usable account is named, several are counted", () => {
   assert.equal(scope({ files: [visitorAccount(), { ...second, quota: undefined }] }), "1 account", "the average covers one of two accounts");
 });
 
+test("without a plan a lone account keeps its pace and an average has none", () => {
+  const pace = (options) => {
+    const [card] = overview(options);
+    return { legend: withClass(card, "notch").length, marks: withClass(card, "visitor-meter").flatMap((meter) => find(meter, ({ tag }) => tag === "b")).length };
+  };
+  assert.deepEqual(pace(), { legend: 1, marks: 1 });
+  assert.match(text(overview()), /Runs out in/);
+  assert.deepEqual(pace({ files: [visitorAccount(), visitorAccount({ account_id: OTHER_ID })] }), { legend: 0, marks: 0 });
+});
+
 test("an overview without a plan or any account quota stays calm", () => {
   for (const files of [[], [visitorAccount({ quota: undefined })], [visitorAccount({ disabled: true })]]) {
     const [card, ...others] = overview({ files, limit: 3 });

@@ -22,7 +22,8 @@ function visitorQuotaPools() {
       percent: windows.reduce((sum, window) => sum + window.percent, 0) / windows.length,
       resetAt: resets.length ? Math.min(...resets) : NaN,
       seconds,
-      pooled: windows.length
+      pooled: windows.length,
+      averaged: true
     };
   });
 }
@@ -31,7 +32,9 @@ function visitorQuotaPools() {
 function visitorQuotas(subscription) {
   const tightest = (a, b) => a.percent - b.percent;
   const windows = subscriptionQuotaWindows(subscription).sort(tightest);
-  return windows.length ? [...windows, ...visitorQuotaPools()] : visitorQuotaPools().sort(tightest);
+  if (windows.length) return [...windows, ...visitorQuotaPools()];
+  // A lone account keeps its pace; an average of several has none.
+  return visitorQuotaPools().map((pool) => ({ ...pool, averaged: pool.pooled > 1 })).sort(tightest);
 }
 
 // The header keeps the key's state in view on every page.
@@ -64,7 +67,7 @@ function renderVisitorQuota() {
             "div",
             { class: "visitor-legend", "aria-hidden": "true" },
             el("span", {}, el("i", { class: "fill" }), m("visitor.quota_left")),
-            el("span", {}, el("i", { class: "notch" }), m("visitor.time_left"))
+            [main, ...rest].some((window) => !window.averaged) && el("span", {}, el("i", { class: "notch" }), m("visitor.time_left"))
           )
       ],
       bodyClass: "visitor-quota-cells" + (rest.length === 1 ? " pair" : ""),

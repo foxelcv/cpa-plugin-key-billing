@@ -200,12 +200,12 @@ function visitorMeter(window, { large = false, name = window.name } = {}) {
       "aria-valuenow": percent == null ? null : Math.round(percent)
     },
     el("i", { style: "width:" + (percent ?? 0) + "%" }),
-    timeLeft != null && !window.pooled && el("b", { style: "left:" + timeLeft + "%" })
+    timeLeft != null && !window.averaged && el("b", { style: "left:" + timeLeft + "%" })
   );
 }
 
 function quotaForecastTag(window) {
-  const { exhausts } = window.pooled ? {} : quotaPace(window);
+  const { exhausts } = window.averaged ? {} : quotaPace(window);
   return exhausts ? visitorTag("warn", m("visitor.exhausts_in_value", { v0: visitorDuration(exhausts) }), "triangle-alert") : null;
 }
 
