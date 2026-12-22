@@ -42,11 +42,11 @@ function page(role = "account", answers = {}) {
   const node = () => ({
     children: [], dataset: {}, style: {}, open: false, classList: { toggle() {}, add() {}, remove() {}, contains: () => true },
     replaceChildren(...children) { this.children = children; }, append(...children) { this.children.push(...children); },
-    querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, setAttribute() {}, contains: () => false,
-    showModal() { this.open = true; }, close() { this.open = false; }, focus() {}
+    querySelector(tag) { return find(this.children, (item) => item.tag === tag)[0] || null; }, querySelectorAll: () => [], addEventListener() {}, setAttribute() {}, contains: () => false,
+    showModal() { this.open = true; }, close() { this.open = false; }, focus() { document.activeElement = this; }
   });
   const document = {
-    body: node(), documentElement: { ...node(), lang: "" }, activeElement: null, createElement: node,
+    body: node(), documentElement: { ...node(), lang: "" }, activeElement: null, createElement: node, createDocumentFragment: node,
     createTextNode: (value) => ({ value }), createTreeWalker: () => ({ currentNode: node(), nextNode: () => false }),
     getElementById: (id) => nodes.get(id) || nodes.set(id, node()).get(id), querySelector: node, querySelectorAll: () => [], addEventListener() {}
   };
@@ -63,7 +63,7 @@ function page(role = "account", answers = {}) {
       if (typeof answer?.[1] === "function") return Promise.resolve(path).then(answer[1]);
       return Promise.resolve(answer ? answer[1] : {});
     },
-    element: (tag, attrs, ...children) => ({ tag, attrs: attrs || {}, children: children.flat(Infinity) })
+    element: (tag, attrs, ...children) => ({ tag, attrs: attrs || {}, children: children.flat(Infinity), focus() { document.activeElement = this; } })
   });
   vm.runInContext(read("i18n.js"), context);
   const run = (code) => vm.runInContext(code, context);
@@ -85,6 +85,7 @@ function page(role = "account", answers = {}) {
   return {
     run, set, calls,
     target: (id) => document.getElementById(id),
+    focused: () => document.activeElement,
     call: (name, ...args) => { context.args = args; return run(name + "(...args)"); }
   };
 }
@@ -401,20 +402,25 @@ test("a usage row filters every request of its page until its chip or a second c
   assert.match(p.kpis()[0], /\$5\.00/);
   assert.equal(p.row("gpt-a").attrs["aria-pressed"], "true");
   assert.match(text(p.chips()), /^Model gpt-a/);
+  const removers = () => find(p.chips(), ({ tag }) => tag === "button");
+  assert.equal(p.focused(), removers()[0], "the pressed row was replaced");
 
   p.dimension("credentials");
   sent = await p.press(p.row("Relay"));
   assert.ok(sent.length === 4 && sent.every((query) => query.get("model") === "gpt-a" && query.get("credential") === TOKENS.relay));
   assert.match(p.kpis()[0], /\$4\.00/);
   assert.match(text(p.chips()), /Model gpt-a.*Account Relay\s+·\s+#3f9a/);
-  assert.deepEqual(find(p.chips(), ({ tag }) => tag === "button").map(({ attrs }) => String(attrs["aria-label"])), ["Remove filter: Model", "Remove filter: Account"]);
+  assert.deepEqual(removers().map(({ attrs }) => String(attrs["aria-label"])), ["Remove filter: Model", "Remove filter: Account"]);
 
-  sent = await p.press(find(p.chips(), ({ tag }) => tag === "button")[0]);
+  sent = await p.press(removers()[0]);
+  assert.equal(removers().length, 1);
+  assert.equal(p.focused(), removers()[0], "the chip that is left");
   assert.deepEqual(sent.map((query) => query.get("model")), [null, null, null, "gpt-a"], "only the speed still names a model");
   assert.ok(sent.every((query) => query.get("credential") === TOKENS.relay));
   sent = await p.press(p.row("Relay"));
   assert.equal(sent.length, 0, "the unfiltered figures are still there");
   assert.equal(p.chips().length, 0);
+  assert.equal(p.focused(), p.target("time-range-trigger"));
   assert.match(p.kpis()[0], /\$5\.50/);
 });
 
@@ -485,6 +491,52 @@ test("an expired account filter clears itself once and keeps the page", async ()
   assert.equal(sent.at(-1).get("credential"), null);
   assert.match(p.kpis()[0], /\$5\.00/);
   assert.ok(p.run("currentPage().sources.every((source) => !source.error)"));
+});
+
+test("an expired account is no longer offered once its filter is cleared", async () => {
+  let expired = false;
+  const answer = (path) => {
+    if (expired && parameters(path).has("credential")) throw failure("expired_filter", "Credential filter expired; refresh the page");
+    const view = analysisAnswer(path);
+    if (expired) view.usage_distribution.credentials = view.usage_distribution.credentials.filter((row) => !row.label.startsWith("codex"));
+    return view;
+  };
+  const p = await usagePage({ "visitor:/analysis": answer });
+  p.dimension("credentials");
+  expired = true;
+  await p.press(p.row("codex"));
+  assert.equal(p.run("notices").length, 1);
+  assert.equal(p.chips().length, 0);
+  assert.ok(p.row("Relay"));
+  assert.equal(p.row("codex"), undefined);
+});
+
+test("accounts whose masked names are the same are told apart", async () => {
+  const answer = (path) => {
+    const view = analysisAnswer(path);
+    for (const row of view.usage_distribution.credentials) if (row.key) row.key = row.label = LABELS.plus;
+    return view;
+  };
+  const p = await usagePage({ "visitor:/analysis": answer });
+  p.dimension("credentials");
+  assert.match(text(p.row("#111111")), /codex.*example\.com/);
+  assert.match(text(p.row("#222222")), /codex.*example\.com/);
+  await p.press(p.row("#222222"));
+  assert.match(text(p.chips()), /#222222/);
+});
+
+test("the speeds of a cleared filter stop after the model being read", async () => {
+  const waiting = [];
+  let held = false;
+  const p = await usagePage({ "visitor:/analysis/speed": () => (held ? new Promise((resolve) => waiting.push(resolve)) : speedAnswer()) });
+  p.dimension("credentials");
+  held = true;
+  const sent = await p.press(p.row("codex"));
+  assert.equal(sent.filter((query) => query.get("model")).length, 1);
+  assert.deepEqual((await p.press(p.row("codex"))).length, 0);
+  waiting[0](speedAnswer());
+  await settled();
+  assert.deepEqual(p.calls, []);
 });
 
 test("answers to an earlier usage filter are dropped", async () => {

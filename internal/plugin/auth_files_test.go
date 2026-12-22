@@ -251,7 +251,7 @@ func TestAuthFilesStatisticsFollowTimeRangeAndAccountScope(t *testing.T) {
 	} {
 		callOK(t, app, http.MethodGet, routeAuthFiles, invalid, nil, http.StatusBadRequest, nil)
 	}
-	// Nothing before the last 30 days is readable for an account, whichever endpoint is asked.
+	// The account endpoints read nothing before the last 30 days.
 	old := url.Values{"from": {from.Add(-60 * 24 * time.Hour).Format(time.RFC3339Nano)}, "to": {from.Add(-40 * 24 * time.Hour).Format(time.RFC3339Nano)}}
 	if response := callAccount(t, app, routeAuthFiles, accountTestKeyA, old); response.StatusCode != http.StatusBadRequest {
 		t.Fatalf("accounts before the range = %d %s", response.StatusCode, response.Body)
@@ -259,6 +259,10 @@ func TestAuthFilesStatisticsFollowTimeRangeAndAccountScope(t *testing.T) {
 	old.Set("account_id", visitorAccountID(billing.CallerScope(accountTestKeyA), "dummy-auth"))
 	if response := callAccount(t, app, routeUsageModels, accountTestKeyA, old); response.StatusCode != http.StatusBadRequest {
 		t.Fatalf("model usage before the range = %d %s", response.StatusCode, response.Body)
+	}
+	// An analysis reads the key's own usage for as long as it is retained; an account only narrows it.
+	if response := callAccount(t, app, routeAnalysis, accountTestKeyA, old); response.StatusCode != http.StatusOK {
+		t.Fatalf("analysis before the range = %d %s", response.StatusCode, response.Body)
 	}
 }
 

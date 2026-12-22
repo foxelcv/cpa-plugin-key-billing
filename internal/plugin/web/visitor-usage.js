@@ -44,6 +44,8 @@ function pickVisitorUsageFilter(name, value) {
 function dropExpiredVisitorFilter(error) {
   if (error.payload?.error?.code !== "expired_filter") return false;
   notify(m("visitor.account_filter_expired"), "warning");
+  // The unfiltered figures may still offer the expired account.
+  analysisQueries.account.clear();
   setVisitorUsageFilter("credential", "");
   return true;
 }
@@ -97,12 +99,14 @@ async function readVisitorSpeeds(view, reload) {
   if (!analysis) return;
   const query = view.speeds;
   const models = speedModelRows(analysis).slice(0, VISITOR_SPEED_MODELS);
+  const selection = JSON.stringify([view.analysis.key, models.map((row) => row.key)]);
   await query.read(
-    JSON.stringify([view.analysis.key, models.map((row) => row.key)]),
+    selection,
     async () => {
       const rows = [];
-      // The endpoint answers for one model, so the reads take turns.
+      // The endpoint answers for one model, so the reads take turns until the selection changes.
       for (const { key } of models) {
+        if (query.key !== selection) throw new StaleRequestError();
         const params = new URLSearchParams({ ...analysis.usage_query, model: key });
         const speed = await accountAPI("/analysis/speed?" + params);
         if (speed.summary?.samples) rows.push({ model: key, ...speed });
@@ -337,9 +341,17 @@ function visitorRankingRows(analysis, dimension, action, limit = Infinity) {
   const rows = [...analysis.usage_distribution[dimension]].sort((a, b) => b[field] - a[field]);
   const total = rows.reduce((sum, row) => sum + row[field], 0);
   const peak = rows[0]?.[field] || 1;
+  // Accounts whose masked names are the same are told apart as in the record filters.
+  const named = rows.filter((row) => dimension === "credentials" && row.key && row.filter);
+  const names = new Map(
+    disambiguateCredentialOptions(named.map((row) => ({ value: row.filter, label: row.label || row.key }))).map((option) => [
+      option.value,
+      option.label
+    ])
+  );
   return rows.slice(0, limit).map((row) => {
     const byModel = dimension === "models";
-    const label = byModel ? row.key : row.label || row.key;
+    const label = byModel ? row.key : names.get(row.filter) || row.label || row.key;
     const filter = byModel ? row.key : row.key && row.filter;
     return visitorBarRow({
       name: !row.key ? m(byModel ? "ui.unknown_model" : "ui.unknown_credential") : byModel ? label : maskedLabelText(label),

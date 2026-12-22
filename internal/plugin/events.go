@@ -41,7 +41,7 @@ func (a *App) listRequestEvents(req ManagementRequest, access viewAccess) Manage
 	}
 	if query.Credential != "" {
 		var failure ManagementResponse
-		if query.Credential, failure = a.resolveCredentialFilter(access, query.Credential); query.Credential == "" {
+		if query.Credential, failure = a.resolveCredentialFilter(access, query.Credential, query.From, query.To); query.Credential == "" {
 			return failure
 		}
 	}
@@ -85,7 +85,7 @@ func (a *App) listRequestErrors(req ManagementRequest, access viewAccess) Manage
 	}
 	if query.Credential != "" {
 		var failure ManagementResponse
-		if query.Credential, failure = a.resolveCredentialFilter(access, query.Credential); query.Credential == "" {
+		if query.Credential, failure = a.resolveCredentialFilter(access, query.Credential, query.From, query.To); query.Credential == "" {
 			return failure
 		}
 	}

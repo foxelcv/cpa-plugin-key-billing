@@ -1368,10 +1368,12 @@ def selected_credential(query, scope):
     token = query.get("credential", [""])[0].strip()
     if not token:
         return ""
-    if not re.fullmatch(r"[0-9a-f]{64}", token) or token == credential_filter_token(scope, ""):
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", token):
         raise ViewError(400, "invalid_filter", "Invalid credential filter; refresh the page")
     for credential in {entry["credential"] for entry in REQUEST_EVENTS if not scope or entry["scope"] == scope}:
         if credential_filter_token(scope, credential) == token:
+            if not credential.strip():
+                raise ViewError(400, "invalid_filter", "Invalid credential filter; refresh the page")
             return credential
     raise ViewError(400, "expired_filter", "Credential filter expired; refresh the page")
 
@@ -1384,8 +1386,8 @@ def credential_filter_options(scope, credentials):
 def count_event_filters(filter_options, rows, query, scope="", errors=False):
     selected = {
         "key": selected_scope(query, scope),
-        "model": query.get("model", [""])[0] or None,
-        "credential": query.get("credential", [""])[0] or None,
+        "model": query.get("model", [""])[0].strip() or None,
+        "credential": query.get("credential", [""])[0].strip() or None,
         "provider": query.get("provider", [""])[0] or None,
         "executor": query.get("executor", [""])[0] or None,
     }
@@ -1428,7 +1430,7 @@ def event_snapshot(query):
 def request_event_view(query, scope=""):
     snapshot = event_snapshot(query)
     selected_key = selected_scope(query, scope)
-    selected_model = query.get("model", [""])[0]
+    selected_model = query.get("model", [""])[0].strip()
     credential = selected_credential(query, scope)
     selected_provider = query.get("provider", [""])[0]
     selected_executor = query.get("executor", [""])[0]
@@ -1619,8 +1621,9 @@ def visitor_auth_file_views(index, query):
 def visitor_account(index, query):
     """Finds an account among those the key may use; one it may not use is as unknown as one that does not exist."""
     account_id = query.get("account_id", [""])[0]
-    if not re.fullmatch(r"[0-9a-f]{64}", account_id):
-        raise ViewError(400, "invalid", "account_id is missing or malformed")
+    selectors = ("auth_index", "credential_ref", "provider")
+    if any(name in query for name in selectors) or not re.fullmatch(r"[0-9a-fA-F]{64}", account_id):
+        raise ViewError(400, "invalid", "Invalid auth file identifier")
     scope = LIVE_KEYS[index]["scope"]
     auth_file = next((item for item in account_auth_files(index) if visitor_account_id(scope, item["auth_index"]) == account_id), None)
     if auth_file is None:
@@ -1880,7 +1883,7 @@ def error_view(query, scope=""):
     rows.sort(key=lambda entry: (entry["at"], int(entry["id"])), reverse=True)
     selected = {
         "api_key": selected_scope(query, scope),
-        "model": query.get("model", [""])[0],
+        "model": query.get("model", [""])[0].strip(),
         "credential": selected_credential(query, scope),
         "provider": query.get("provider", [""])[0],
         "executor": query.get("executor", [""])[0],
@@ -1947,7 +1950,7 @@ def visitor_analysis_account(index, query):
     if "account_id" not in query:
         return ""
     if query.get("credential", [""])[0].strip():
-        raise ViewError(400, "invalid", "account_id cannot be combined with a credential filter")
+        raise ViewError(400, "invalid", "Invalid auth file identifier")
     return visitor_account(index, query)["auth_index"]
 
 

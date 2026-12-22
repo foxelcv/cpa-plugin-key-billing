@@ -165,7 +165,8 @@ function visitorHeatmap(days, { label, mode, format }) {
       if (labels.length && week - labels.at(-1).week < 3) labels.pop();
       labels.push({ week, node: chartText(week * cell, cell * 7 + 18, month.format(new Date(time)), "start") });
     }
-    const size = { width: cell * weeks, height: cell * 7 + 24 };
+    // Without the last column's gap a rounded-up host width leaves nothing to scroll.
+    const size = { width: cell * weeks - 3, height: cell * 7 + 24 };
     const scroller = el("div", { class: "heatmap-scroll" }, svgNode("svg", size, [...marks, ...labels.map((item) => item.node)]));
     // Narrow screens open on the latest weeks.
     requestAnimationFrame(() => { scroller.scrollLeft = scroller.scrollWidth; });

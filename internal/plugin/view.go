@@ -29,25 +29,29 @@ func validCredentialFilterToken(value string) bool {
 	return err == nil
 }
 
-// resolveCredentialFilter finds the credential a token names anywhere in the retained history, so a filter
-// outlives the selected range. It returns "" with a failure, never as a credential: an empty filter matches everything.
-func (a *App) resolveCredentialFilter(access viewAccess, token string) (string, ManagementResponse) {
+// resolveCredentialFilter finds the credential a token names, first in the selected range and only then in the whole
+// retained history, so a filter outlives the range without a full scan for every request.
+// It returns "" with a failure, never as a credential: an empty filter matches everything.
+func (a *App) resolveCredentialFilter(access viewAccess, token string, from, to time.Time) (string, ManagementResponse) {
 	invalid := viewJSONError(access, http.StatusBadRequest, "invalid_filter", "Invalid credential filter; refresh the page")
 	if !validCredentialFilterToken(token) {
 		return "", invalid
 	}
-	credentials, err := a.store.UsageCredentials(access.usageScope(), billing.UsageQuery{From: time.Unix(0, 0)})
-	if err != nil {
-		return "", viewErrorResponse(access, err)
-	}
-	for _, credential := range credentials {
-		if credentialFilterToken(access.Scope, credential) != token {
-			continue
+	named := func(credential string) bool { return credentialFilterToken(access.Scope, credential) == token }
+	// A range outside the retained history cannot be read and counts as a miss.
+	credentials, err := a.store.UsageCredentials(access.usageScope(), billing.UsageQuery{From: from, To: to})
+	found := slices.IndexFunc(credentials, named)
+	if found < 0 {
+		if credentials, err = a.store.UsageCredentials(access.usageScope(), billing.UsageQuery{From: time.Unix(0, 0)}); err != nil {
+			return "", viewErrorResponse(access, err)
 		}
-		if strings.TrimSpace(credential) == "" {
+		found = slices.IndexFunc(credentials, named)
+	}
+	if found >= 0 {
+		if strings.TrimSpace(credentials[found]) == "" {
 			return "", invalid
 		}
-		return credential, ManagementResponse{}
+		return credentials[found], ManagementResponse{}
 	}
 	return "", viewJSONError(access, http.StatusBadRequest, "expired_filter", "Credential filter expired; refresh the page")
 }
@@ -252,6 +256,8 @@ func analysisQuery(req ManagementRequest, access viewAccess) (billing.RequestEve
 }
 
 // filterAnalysisCredential narrows the query to a credential's filter token or, for visitors, to an account.
+// The account endpoints stop after 30 days; an analysis reads the key's own usage for as long as it is retained,
+// and an account only narrows that.
 func (a *App) filterAnalysisCredential(req ManagementRequest, access viewAccess, query *billing.RequestEventQuery) (ManagementResponse, bool) {
 	token := strings.TrimSpace(req.Query.Get("credential"))
 	if access.APIKey && req.Query.Has("account_id") {
@@ -266,7 +272,7 @@ func (a *App) filterAnalysisCredential(req ManagementRequest, access viewAccess,
 	}
 	if token != "" {
 		var failure ManagementResponse
-		if query.Credential, failure = a.resolveCredentialFilter(access, token); query.Credential == "" {
+		if query.Credential, failure = a.resolveCredentialFilter(access, token, query.From, query.To); query.Credential == "" {
 			return failure, false
 		}
 	}
