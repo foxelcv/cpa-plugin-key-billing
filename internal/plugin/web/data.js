@@ -142,6 +142,7 @@ const PAGED_LIST_VIEWS = {
     tab: "request-events",
     label: m("ui.request_events"),
     scroller: "request-events-body",
+    visitorScroller: "visitor-events-body",
     timed: true,
     keyed: true,
     endpoint: "/events",
@@ -152,6 +153,7 @@ const PAGED_LIST_VIEWS = {
     tab: "errors",
     label: m("ui.error_events"),
     scroller: "errors-body",
+    visitorScroller: "visitor-errors-body",
     timed: true,
     keyed: true,
     endpoint: "/errors",
@@ -218,8 +220,8 @@ function createPagedList(kind, account) {
     append: false,
     rendered: null,
     get data() { return query.value?.page || null; },
-    get scroller() { return $(view.scroller); },
-    active() { return currentRole === (account ? "account" : "admin") && currentTab === view.tab; },
+    get scroller() { return $(account ? view.visitorScroller : view.scroller); },
+    active() { return currentRole === (account ? "account" : "admin") && currentTab === (account ? "records" : view.tab); },
     replace(page) {
       list.reset();
       query.key = pagedListSelection(kind, account).key;
@@ -299,7 +301,7 @@ function createPagedList(kind, account) {
       scroller.scrollLeft = left;
     }
   };
-  bindPagedListScroll(list);
+  if (!account) bindPagedListScroll(list);
   return list;
 }
 
@@ -560,6 +562,7 @@ function loadDataGroup(account, name, reload = false) {
       speedQueries.account.clear();
       authFilesQueries.account.clear();
       for (const list of Object.values(pagedLists.account)) list.reset();
+      clearVisitorQueries();
       resetAuthQuotaMemory(true);
     }
   };

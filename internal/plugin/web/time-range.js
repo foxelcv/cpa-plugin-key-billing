@@ -74,7 +74,7 @@ function timeRangeLabel(range) {
 
 function updateSharedTimeControl(range = sharedTimeRanges[currentRole]) {
   const label = timeRangeLabel(range);
-  setText($("time-range-label"), label);
+  setText($("time-range-label"), (currentRole === "account" && renderVisitorRangePresets(range)) || label);
   const current = $("time-range-popover").querySelector(".time-range-current");
   if (current) setText(current, label);
 }

@@ -20,6 +20,7 @@
       /*choice-menu.css*/
       /*table-selection.css*/
       /*notice.css*/
+      /*visitor.css*/
     </style>
     <script>
       /*theme.js*/
@@ -52,6 +53,7 @@
       </section>
 
       <main id="app" class="hidden">
+        <div class="app-bar">
         <header class="app-header">
           <div class="app-title">
             <h1>
@@ -60,6 +62,7 @@
               <span class="account-only" data-i18n="ui.api_key_usage">API Key Usage</span>
             </h1>
             <span id="account-identity" class="account-only muted mono mask-blur"></span>
+            <span id="visitor-status" class="account-only"></span>
           </div>
           <div class="standalone-actions" aria-label="Page actions" data-i18n-aria-label="ui.page_actions">
             <button type="button" class="icon-action" data-page-action="language" aria-label="Language" data-i18n-aria-label="language.select"></button>
@@ -77,6 +80,7 @@
           </div>
           <div class="toolbar-tools">
             <div id="time-range" class="time-range-control">
+              <div id="time-range-presets" class="account-only"></div>
               <button id="time-range-trigger" class="time-range-trigger" type="button" aria-haspopup="dialog" aria-expanded="false">
                 <span class="time-range-icon" data-lucide-icon="clock" aria-hidden="true"></span>
                 <span id="time-range-label" data-i18n="ui.last_30_days">Last 30 days</span>
@@ -119,6 +123,7 @@
             </div>
           </div>
         </nav>
+        </div>
         <div id="time-range-backdrop" class="time-range-backdrop hidden"></div>
         <div id="data-status" role="status"></div>
         <section id="account-untracked" class="card account-empty hidden">
@@ -127,25 +132,6 @@
         </section>
 
         <section id="tab-keys" class="page-view hidden"><div class="card"><div id="keys-body"></div></div></section>
-
-        <section id="tab-subscription" class="page-view hidden">
-          <div class="stats account-subscription-stats">
-            <div class="card account-plan">
-              <div class="row spread">
-                <h2 id="account-plan-name" data-i18n="ui.remaining_subscription_quota">Quota remaining</h2>
-                <span id="account-plan-status" class="tag plain"></span>
-              </div>
-              <div id="account-windows"></div>
-            </div>
-            <div class="card account-plan">
-              <h2 data-i18n="ui.concurrency_limit">Concurrency limit</h2>
-              <b id="account-concurrency" class="account-plan-value">—</b>
-              <div class="muted small" data-i18n="ui.active_connections_concurrency_limit_for_this_api_key">In-flight requests&thinsp;/&thinsp;concurrency limit for this API key</div>
-            </div>
-          </div>
-          <div class="card" id="account-access-card"> <h2 data-i18n="ui.access_permissions">Access permissions</h2> <div id="account-access"></div> </div>
-          <div class="card"> <h2 data-i18n="ui.model_prices">Model prices</h2> <div id="account-models" class="account-models"></div> </div>
-        </section>
 
         <section id="tab-analysis" class="page-view hidden"><div id="analysis-body"></div></section>
 
@@ -158,17 +144,44 @@
         </section>
 
         <section id="tab-auth-files" class="page-view hidden">
-          <div class="card">
-            <div id="auth-files-body" class="credential-list"></div>
-            <p class="account-only muted small table-footnote" data-i18n="ui.auth_file_usage_scope">Requests, tokens and costs cover only the current API key, not the auth file’s total usage.</p>
-          </div>
+          <div class="card"> <div id="auth-files-body" class="credential-list"></div> </div>
         </section>
 
         <section id="tab-ai-providers" class="page-view hidden">
-          <div class="card">
-            <div id="ai-providers-body" class="credential-list"></div>
-            <p class="account-only muted small table-footnote" data-i18n="ui.ai_provider_usage_scope">Usage covers only the current API key. Balances reflect the last admin query.</p>
+          <div class="card"> <div id="ai-providers-body" class="credential-list"></div> </div>
+        </section>
+
+        <section id="tab-overview" class="page-view visitor-page hidden">
+          <div id="visitor-quota" class="visitor-quota"></div>
+          <div id="visitor-accounts"></div>
+          <div class="visitor-heading">
+            <h2 data-i18n="visitor.usage">Usage</h2>
+            <div class="visitor-heading-actions">
+              <div class="visitor-range" data-range-slot></div>
+              <button id="visitor-usage-open" class="labeled-icon-button" type="button"><span data-i18n="visitor.details">Details</span></button>
+            </div>
           </div>
+          <div id="visitor-summary" class="visitor-stack"></div>
+        </section>
+
+        <section id="tab-usage" class="page-view visitor-page hidden">
+          <div class="visitor-card visitor-controls"><div class="visitor-range" data-range-slot></div></div>
+          <div id="visitor-usage" class="visitor-stack"></div>
+        </section>
+
+        <section id="tab-records" class="page-view visitor-page hidden">
+          <div class="visitor-card visitor-controls">
+            <div class="visitor-range" data-range-slot></div>
+            <div id="visitor-record-filters"></div>
+          </div>
+          <div id="visitor-record-errors"></div>
+          <div id="visitor-events-body" class="visitor-stack"></div>
+          <div id="visitor-errors-body" class="visitor-stack"></div>
+        </section>
+
+        <section id="tab-models" class="page-view visitor-page hidden">
+          <div id="visitor-prices"></div>
+          <div class="visitor-columns"><div id="visitor-access"></div><div id="visitor-providers"></div></div>
         </section>
 
         <section id="tab-settings" class="page-view hidden">
@@ -428,6 +441,17 @@
       </div>
     </dialog>
 
+    <dialog id="visitor-panel" class="visitor-panel" aria-labelledby="visitor-panel-title">
+      <header>
+        <span id="visitor-panel-icon"></span>
+        <h2 id="visitor-panel-title"></h2>
+        <button id="visitor-panel-close" type="button" class="icon-action" aria-label="Close" data-i18n-aria-label="ui.close"></button>
+      </header>
+      <div id="visitor-panel-pills" class="visitor-pills"></div>
+      <div id="visitor-panel-body" class="visitor-sheet-body"></div>
+      <footer id="visitor-panel-footer"></footer>
+    </dialog>
+
     <dialog id="route-picker" class="settings-dialog list-dialog route-picker" aria-labelledby="route-picker-title" aria-describedby="route-picker-identity">
       <h2 id="route-picker-title" data-i18n="ui.edit_api_key_routing_rules">Edit API key routing rules</h2>
       <p id="route-picker-identity" class="mask-blur"></p>
@@ -489,6 +513,13 @@
       /*ai-balances.js*/
       /*ai-providers.js*/
       /*account.js*/
+      /*visitor.js*/
+      /*visitor-charts.js*/
+      /*visitor-overview.js*/
+      /*visitor-usage.js*/
+      /*visitor-records.js*/
+      /*visitor-models.js*/
+      /*visitor-panel.js*/
       /*pages.js*/
       /*toolbar.js*/
       /*app.js*/

@@ -22,16 +22,28 @@ document.documentElement.toggleAttribute("data-api-key-only", apiKeyOnly);
 // The first view of each role is its default.
 const ROLE_TABS = {
   admin: ["keys", "analysis", "request-events", "errors", "auth-files", "ai-providers", "settings"],
-  account: ["subscription", "analysis", "request-events", "errors", "auth-files", "ai-providers"]
+  account: ["overview", "usage", "records", "models"]
+};
+// Links to earlier visitor views open the page that holds their content now.
+const FORMER_ACCOUNT_TABS = {
+  subscription: "overview",
+  "auth-files": "overview",
+  analysis: "usage",
+  "request-events": "records",
+  errors: "records",
+  "ai-providers": "models"
 };
 const PAGE_ROUTE_KEY = "cpa-key-billing.route.v1." + (embedded ? "embedded" : "standalone");
 
-function roleTab(role, tab) { return ROLE_TABS[role].includes(tab) ? tab : ROLE_TABS[role][0]; }
+function roleTab(role, tab) {
+  const current = (role === "account" && FORMER_ACCOUNT_TABS[tab]) || tab;
+  return ROLE_TABS[role].includes(current) ? current : ROLE_TABS[role][0];
+}
 
 function parsePageRoute(value) {
   const [role, tab] = value.split("/");
   if (apiKeyOnly && role !== "account") return null;
-  return Object.hasOwn(ROLE_TABS, role) ? { role, tab: roleTab(role, tab) } : null;
+  return Object.hasOwn(ROLE_TABS, role) ? { role, tab: roleTab(role, tab), failed: value === "account/errors" } : null;
 }
 
 function pageRoute() {
