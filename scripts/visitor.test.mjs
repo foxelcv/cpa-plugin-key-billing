@@ -248,9 +248,9 @@ test("an account's usage reads as this key's next to the account's remaining quo
 
 test("a provider shows its label, type, balance and this key's usage", () => {
   const p = page();
-  const provider = { provider: "codex", type: "codex-api-key", label: "Codex Relay · #3f9a", disabled: false, in_flight: 0, usage,
+  const provider = { provider: "codex", type: "codex", label: "Codex Relay · #3f9a", disabled: false, in_flight: 0, usage,
     balance: { fetched_at: soon(-1), balances: [{ amount: 5, currency: "USD" }] } };
-  assert.match(text(p.call("renderVisitorProvider", provider)), /^Codex Relay\s*·\s*#3f9a codex-api-key.*Balance.*5/);
+  assert.match(text(p.call("renderVisitorProvider", provider)), /^Codex Relay\s*·\s*#3f9a codex.*Balance.*5/);
 });
 
 test("quota levels share one pair of thresholds", () => {
