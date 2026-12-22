@@ -8,9 +8,11 @@ const VISITOR_CARD_WINDOWS = 4;
 let visitorAccountCategory = "";
 let visitorAccountTerm = "";
 
+function visitorUsableAccounts() { return visitorAccounts().filter(({ state }) => state !== "disabled" && state !== "unavailable"); }
+
 // Any reachable account can serve the key, so a pool is their mean rather than its weakest account.
 function visitorQuotaPools() {
-  const accounts = visitorAccounts().filter(({ state }) => state !== "disabled" && state !== "unavailable");
+  const accounts = visitorUsableAccounts();
   return VISITOR_POOLS.flatMap(({ seconds, name }) => {
     const windows = accounts.flatMap(({ general }) => general.filter((window) => window.seconds === seconds).slice(0, 1));
     if (!windows.length) return [];
@@ -49,32 +51,47 @@ function renderVisitorQuota() {
   const target = $("visitor-quota");
   const data = resources.account.subscription;
   // Without a plan the account pools are the quota, so they load before anything shows.
-  const pooled = data.value?.subscription.unlimited && !authFilesQueries.account.error;
-  if (visitorPending(target, pooled ? [data, authFilesQueries.account] : [data], [330])) return;
+  if (visitorPending(target, data.value?.subscription.unlimited ? [data, authFilesQueries.account] : [data], [330])) return;
   const { subscription, concurrency } = data.value;
+  const unbound = subscription.unlimited === true;
   const [main, ...rest] = visitorQuotas(subscription);
   target.replaceChildren(
     visitorCard(m("ui.quota"), {
-      extra:
+      extra: [
+        unbound && concurrency.limit > 0 && visitorNote([m("visitor.concurrency"), " ", ...visitorConcurrency(concurrency)]),
         main &&
-        el(
-          "div",
-          { class: "visitor-legend", "aria-hidden": "true" },
-          el("span", {}, el("i", { class: "fill" }), m("visitor.quota_left")),
-          el("span", {}, el("i", { class: "notch" }), m("visitor.time_left"))
-        ),
+          el(
+            "div",
+            { class: "visitor-legend", "aria-hidden": "true" },
+            el("span", {}, el("i", { class: "fill" }), m("visitor.quota_left")),
+            el("span", {}, el("i", { class: "notch" }), m("visitor.time_left"))
+          )
+      ],
       bodyClass: "visitor-quota-cells" + (rest.length === 1 ? " pair" : ""),
       body: !main
-        ? visitorCell(m("ui.quota"), subscription.unlimited ? m("ui.unlimited") : "—")
+        ? unbound ? el("div", { class: "visitor-cell visitor-none" }, m("visitor.no_account_quota")) : visitorCell(m("ui.quota"), "—")
         : [
             renderMainQuota(main, subscription),
             rest.length === 1
               ? renderMainQuota(rest[0], subscription)
-              : rest.length > 0 && el("div", { class: "visitor-quota-side" + (rest.length > 3 ? " dense" : "") }, rest.map(renderSideQuota))
+              : rest.length > 0 &&
+                el(
+                  "div",
+                  { class: "visitor-quota-side" + (rest.length > 3 ? " dense" : "") },
+                  rest.map((window) => renderSideQuota(window, subscription))
+                )
           ]
     }),
-    renderVisitorPlan(subscription, concurrency)
+    ...(unbound ? [] : [renderVisitorPlan(subscription, concurrency)])
   );
+}
+
+function visitorConcurrency({ current, limit }) { return [int(current), el("small", {}, DISPLAY_SLASH, limit > 0 ? int(limit) : "∞")]; }
+
+// Without a plan a key's only account is worth naming; everywhere else an average says how many accounts it covers.
+function visitorPoolScope(window, subscription) {
+  const accounts = subscription.unlimited ? visitorUsableAccounts() : [];
+  return accounts.length === 1 ? visitorAccountMeta(accounts[0].file) : m("visitor.account_average", { count: window.pooled });
 }
 
 function renderMainQuota(window, subscription) {
@@ -84,7 +101,7 @@ function renderMainQuota(window, subscription) {
       limit.remaining,
       m("visitor.of_value", { v0: limit.limit })
     ]),
-    window.pooled && [m("visitor.scope"), m("visitor.account_average", { count: window.pooled })],
+    window.pooled && [m("visitor.scope"), visitorPoolScope(window, subscription)],
     [window.pooled ? m("visitor.next_reset") : m("visitor.reset_time"), ...quotaResetFact(window)]
   ].filter(Boolean);
   return el(
@@ -101,10 +118,10 @@ function renderMainQuota(window, subscription) {
   );
 }
 
-function renderSideQuota(window) {
+function renderSideQuota(window, subscription) {
   const limits = window.limits || [];
   const amount = (limit) => limit.remaining + DISPLAY_SLASH + limit.limit;
-  const single = limits.length === 1 ? amount(limits[0]) : window.pooled ? m("visitor.account_average", { count: window.pooled }) : "";
+  const single = limits.length === 1 ? amount(limits[0]) : window.pooled ? visitorPoolScope(window, subscription) : "";
   return visitorQuotaCell(window, {
     foot: [el("span", {}, single), el("span", {}, quotaResetText(window))],
     limits: limits.length > 1 && limits.map((limit) => [limit.label, amount(limit)])
@@ -123,22 +140,17 @@ function visitorQuotaCell(window, { foot, limits, name = window.name, tag = "div
 }
 
 function renderVisitorPlan(subscription, concurrency) {
-  const tag = subscription.unlimited
-    ? visitorTag("plain", m("ui.unlimited"))
-    : subscription.expired ? visitorTag("bad", m("ui.plan_expired")) : visitorTag("ok", m("visitor.plan_active"));
+  const tag = subscription.expired ? visitorTag("bad", m("ui.plan_expired")) : visitorTag("ok", m("visitor.plan_active"));
   const expiresAt = Date.parse(subscription.expires_at);
   const left = (expiresAt - Date.now()) / 1000;
   const expiry = !Number.isFinite(expiresAt)
-    ? subscription.unlimited ? "—" : m("visitor.no_expiry")
+    ? m("visitor.no_expiry")
     : left > 0 ? m("visitor.in_value", { v0: visitorDuration(left) }) : m("visitor.value_ago", { v0: visitorDuration(-left) });
-  const limit = Number(concurrency.limit || 0);
   return visitorCard(m("ui.subscription"), {
     extra: [subscription.shared_quota && visitorTag("plain", m("ui.shared_quota")), tag],
     bodyClass: "visitor-plan",
     body: [
-      visitorCell(m("visitor.plan"), subscription.unlimited ? m("visitor.no_plan") : displayLabel(subscription.name || "—"), {
-        className: "wide strong"
-      }),
+      visitorCell(m("visitor.plan"), displayLabel(subscription.name || "—"), { className: "wide strong" }),
       visitorCell(m("visitor.expiry"), expiry, {
         caption: Number.isFinite(expiresAt) && [
           visitorDate(new Date(expiresAt)),
@@ -147,7 +159,7 @@ function renderVisitorPlan(subscription, concurrency) {
       }),
       subscription.expired
         ? visitorCell(m("visitor.renewal"), m("visitor.contact_admin"))
-        : visitorCell(m("visitor.concurrency"), [int(concurrency.current), el("small", {}, DISPLAY_SLASH, limit > 0 ? int(limit) : "∞")])
+        : visitorCell(m("visitor.concurrency"), visitorConcurrency(concurrency))
     ]
   });
 }

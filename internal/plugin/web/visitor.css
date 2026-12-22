@@ -405,7 +405,7 @@ body #app[data-role="account"] #account-identity {
 /* Quota */
 .visitor-quota { display: grid; grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr); gap: 12px; }
 .visitor-quota > * { display: flex; flex-direction: column; }
-.visitor-quota > .visitor-skeleton, .visitor-quota > .visitor-empty { grid-column: 1 / -1; }
+.visitor-quota > :only-child { grid-column: 1 / -1; }
 .visitor-quota > .visitor-card > .visitor-body { flex: 1; align-content: stretch; }
 .visitor-quota-cells:has(> .visitor-quota-side, > .visitor-quota-main + .visitor-quota-main) {
   grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);

@@ -4,6 +4,7 @@ import vm from "node:vm";
 import test from "node:test";
 import { parse } from "@babel/parser";
 import { parse as parseHTML } from "parse5";
+import "./visitor.test.mjs"; // runs with the listed test files
 
 const root = new URL("../internal/plugin/web/", import.meta.url);
 const read = (name) => fs.readFileSync(new URL(name, root), "utf8");

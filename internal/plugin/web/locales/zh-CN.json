@@ -994,7 +994,7 @@
   "visitor.in_value": "{v0}后",
   "visitor.value_ago": "{v0}前",
   "visitor.plan": "套餐",
-  "visitor.no_plan": "未订阅",
+  "visitor.no_account_quota": "暂无可显示的账号额度",
   "visitor.expiry": "到期时间",
   "visitor.stops_on_expiry": "到期停用",
   "visitor.renewal": "续期",

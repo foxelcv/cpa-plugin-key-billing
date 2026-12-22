@@ -994,7 +994,7 @@
   "visitor.in_value": "in {v0}",
   "visitor.value_ago": "{v0} ago",
   "visitor.plan": "Plan",
-  "visitor.no_plan": "No plan",
+  "visitor.no_account_quota": "No account quota to show yet",
   "visitor.expiry": "Expiry",
   "visitor.stops_on_expiry": "Stops on expiry",
   "visitor.renewal": "Renewal",
