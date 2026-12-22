@@ -41,7 +41,7 @@ function resetVisitorData() {
 }
 
 // Slow-moving reads skip the short auto refresh intervals.
-function visitorStale(query, reload) { return reload && Date.now() - query.readAt >= PAGE_STALE_MS; }
+function visitorStale(query, reload) { return reload && (!!query.error || Date.now() - query.readAt >= PAGE_STALE_MS); }
 
 // Visitor pages layer page > card (title bar and body) > cell, where a cell holds one figure or one record.
 function visitorCard(title, { extra, body, className = "", bodyClass = "" }) {
