@@ -47,19 +47,19 @@ function createPages(role) {
       currency: true,
       autoRefresh: true,
       filters: Object.values(AI_PROVIDER_FILTERS),
-      actions: () => (account ? [] : [aiBalanceAction()]),
+      actions: () => [aiBalanceAction()],
       actionColumn: "ai-providers-body",
-      count: () => aiProvidersQueries[role].value && filteredAIProviders(account).length,
+      count: () => aiProvidersQueries[role].value && filteredAIProviders().length,
       queries: [data.aiProviders],
       load: (reload) => readAIProviders(account, reload),
-      sections: [section(["aiProviders"], () => renderAIProviders(account))]
+      sections: [section(["aiProviders"], renderAIProviders)]
     },
     "auth-files": {
       timeRange: true,
       currency: true,
       autoRefresh: true,
       filters: Object.values(AUTH_FILE_FILTERS),
-      actions: () => authFileActions(account),
+      actions: authFileActions,
       actionColumn: "auth-files-body",
       count: () => authFilesQueries[role].value && filteredAuthFiles(account).length,
       queries: [data.authFiles],

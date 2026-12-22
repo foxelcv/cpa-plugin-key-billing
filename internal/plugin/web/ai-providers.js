@@ -13,7 +13,7 @@ const aiSelection = createTableSelection({
   id: (provider) => provider.config_ref,
   label: (provider) => [provider.note || provider.name || provider.type, provider.key_preview || provider.base_url].join(" "),
   context: () => filterSnapshot(false, Object.values(AI_PROVIDER_FILTERS)),
-  render: () => renderAIProviders(false),
+  render: () => renderAIProviders(),
   actions: renderAISelectionActions,
   busy: () => aiProviderStatusSaving
 });
@@ -41,12 +41,12 @@ function renderAISelectionActions(providers) {
 }
 
 async function fetchAIProviders(account) {
-  const targets = account ? null : await queueAdminData("configuration", syncConfiguredProviders);
-  const range = account ? recentTimeRange(VISITOR_USAGE_MODE) : selectedRange(false);
-  const path = "/ai-providers?" + new URLSearchParams(range);
-  const result = account ? await accountAPI(path) : await plugin("GET", path);
+  if (account) return (await accountAPI("/ai-providers?" + new URLSearchParams(recentTimeRange(VISITOR_USAGE_MODE)))).providers;
+  const targets = await queueAdminData("configuration", syncConfiguredProviders);
+  const range = selectedRange(false);
+  const result = await plugin("GET", "/ai-providers?" + new URLSearchParams(range));
   return result.providers.map((provider) => {
-    const target = targets?.get(provider.config_ref);
+    const target = targets.get(provider.config_ref);
     return {
       ...provider,
       editor: target?.editor || { weightEditable: false, sharedPriority: false },
@@ -61,11 +61,11 @@ function readAIProviders(account, reload = false) {
   return aiProvidersQueries[role].read(key, () => fetchAIProviders(account), reload);
 }
 
-function filteredAIProviders(account) {
-  const status = filterValue(account, AI_PROVIDER_FILTERS.status);
-  const type = filterValue(account, AI_PROVIDER_FILTERS.type);
-  const term = filterValue(account, AI_PROVIDER_FILTERS.search).trim().toLocaleLowerCase();
-  return (aiProvidersQueries[account ? "account" : "admin"].value || []).filter((provider) => {
+function filteredAIProviders() {
+  const status = filterValue(false, AI_PROVIDER_FILTERS.status);
+  const type = filterValue(false, AI_PROVIDER_FILTERS.type);
+  const term = filterValue(false, AI_PROVIDER_FILTERS.search).trim().toLocaleLowerCase();
+  return (aiProvidersQueries.admin.value || []).filter((provider) => {
     if (!matchesStatus(status, provider.disabled)) return false;
     if (type && provider.type !== type) return false;
     if (!term) return true;
@@ -75,24 +75,24 @@ function filteredAIProviders(account) {
   });
 }
 
-function renderAIProviders(account) {
+function renderAIProviders() {
   const body = $("ai-providers-body");
-  if (renderDataPending(body, [aiProvidersQueries[account ? "account" : "admin"]])) return;
-  renderCollection(body, filteredAIProviders(account), {
-    selection: account ? null : aiSelection,
+  if (renderDataPending(body, [aiProvidersQueries.admin])) return;
+  renderCollection(body, filteredAIProviders(), {
+    selection: aiSelection,
     headers: [
       { label: m("ui.ai_providers"), class: "credential-identity-column" },
       ...credentialMetricHeaders(),
-      { label: credentialColumnHeader(m("ui.balance"), account ? [] : [aiBalanceAction()]), class: "credential-quota-column" },
-      ...(!account ? [m("ui.actions")] : [])
+      { label: credentialColumnHeader(m("ui.balance"), [aiBalanceAction()]), class: "credential-quota-column" },
+      m("ui.actions")
     ],
     attrs: { class: "credential-table ai-provider-table" },
     empty: m("ui.no_ai_providers_match_the_filters"),
-    render: (provider) => renderAIProviderRow(provider, account)
+    render: renderAIProviderRow
   });
 }
 
-function renderAIProviderRow(provider, account) {
+function renderAIProviderRow(provider) {
   const upstream = aiBalanceUpstream(provider);
   const loading = adminUIState.aiBalanceLoading.has(provider.auth_index);
   const busy = aiProviderStatusSaving || aiSelection.running;
@@ -140,30 +140,29 @@ function renderAIProviderRow(provider, account) {
         )
       )
     ),
-    renderCredentialMetrics(provider, modelUsageTooltip(account, provider.usage_query)),
-    el("td", { class: "credential-quota-cell" }, renderAIBalance(provider, account)),
-    !account &&
+    renderCredentialMetrics(provider, modelUsageTooltip(false, provider.usage_query)),
+    el("td", { class: "credential-quota-cell" }, renderAIBalance(provider)),
+    el(
+      "td",
+      { class: "credential-actions-cell" },
       el(
-        "td",
-        { class: "credential-actions-cell" },
-        el(
-          "div",
-          { class: "credential-actions" },
-          credentialActionButton("refresh", m("ui.query_balance"), {
-            tip: upstream ? m("ui.query_balance") : m("ui.balance_queries_are_not_supported_for_this_provider"),
-            disabled: !upstream || loading || busy || !!adminUIState.aiBalanceBatch,
-            className: loading ? "loading" : "",
-            run: () => queryAIBalance(provider)
-          }),
-          credentialTestButton(provider, () => renderAIProviders(false)),
-          credentialActionButton("pencil", m("ui.edit"), { disabled: busy, run: () => editAIProvider(provider) }),
-          credentialPowerButton(provider, {
-            disabled: busy,
-            group: provider.type === "openai-compatibility",
-            toggle: (enabled) => setAIProvidersEnabled([provider], enabled)
-          })
-        )
+        "div",
+        { class: "credential-actions" },
+        credentialActionButton("refresh", m("ui.query_balance"), {
+          tip: upstream ? m("ui.query_balance") : m("ui.balance_queries_are_not_supported_for_this_provider"),
+          disabled: !upstream || loading || busy || !!adminUIState.aiBalanceBatch,
+          className: loading ? "loading" : "",
+          run: () => queryAIBalance(provider)
+        }),
+        credentialTestButton(provider, () => renderAIProviders()),
+        credentialActionButton("pencil", m("ui.edit"), { disabled: busy, run: () => editAIProvider(provider) }),
+        credentialPowerButton(provider, {
+          disabled: busy,
+          group: provider.type === "openai-compatibility",
+          toggle: (enabled) => setAIProvidersEnabled([provider], enabled)
+        })
       )
+    )
   );
 }
 
@@ -183,7 +182,7 @@ async function setAIProvidersEnabled(providers, enabled, selection = null) {
   const generation = sessionGeneration;
   const context = selection?.context;
   aiProviderStatusSaving = true;
-  renderAIProviders(false);
+  renderAIProviders();
   try {
     const targets = await readConfiguredProviderTargets(providers);
     if (generation !== sessionGeneration || (selection && (activeTableSelection !== selection || selection.context !== context)))
@@ -203,6 +202,6 @@ async function setAIProvidersEnabled(providers, enabled, selection = null) {
     }
   } finally {
     aiProviderStatusSaving = false;
-    if (generation === sessionGeneration) renderAIProviders(false);
+    if (generation === sessionGeneration) renderAIProviders();
   }
 }

@@ -54,6 +54,9 @@ func (a *App) listPrices(req ManagementRequest, access viewAccess) ManagementRes
 	if err != nil {
 		return viewErrorResponse(access, err)
 	}
+	if access.APIKey {
+		return viewJSON(access, http.StatusOK, newVisitorPrices(prices))
+	}
 	return viewJSON(access, http.StatusOK, prices)
 }
 

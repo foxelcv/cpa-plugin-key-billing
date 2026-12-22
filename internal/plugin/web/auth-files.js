@@ -116,6 +116,13 @@ function authUI(account) {
   return { owner: account ? accountUIState : adminUIState, files: authFilesQueries[account ? "account" : "admin"] };
 }
 
+// An API key view knows an account by an ID of its own, never by the host's auth index.
+function authFileField(account) { return account ? "account_id" : "auth_index"; }
+
+function authFileKey(file, account) { return file[authFileField(account)]; }
+
+function authFileQuery(file, account) { return { [authFileField(account)]: authFileKey(file, account) }; }
+
 function resetAuthQuotaMemory(account) {
   const owner = account ? accountUIState : adminUIState;
   authQuotaGeneration[account ? "account" : "admin"]++;
@@ -124,17 +131,17 @@ function resetAuthQuotaMemory(account) {
   owner.authQuotaBatch = null;
 }
 
-// The server projects account-wide usage; visitors also see their own key's share of it.
-function authFileActions(account) {
-  const { authQuotaBatch: batch } = authUI(account).owner;
-  const settings = displaySettings[account ? "account" : "admin"];
+// The server projects account-wide usage.
+function authFileActions() {
+  const { authQuotaBatch: batch } = adminUIState;
+  const settings = displaySettings.admin;
   return [
     {
       label: batch ? m("ui.updating_value_value", { v0: batch.done, v1: batch.total }) : m("ui.update_quotas"),
       icon: "refresh",
       loading: !!batch,
-      disabled: !!batch || (!account && authSelection.running) || !filteredAuthFiles(account).some(canRefreshAuthQuota),
-      run: () => guard(() => refreshFilteredAuthQuotas(account))
+      disabled: !!batch || authSelection.running || !filteredAuthFiles(false).some(canRefreshAuthQuota),
+      run: () => guard(() => refreshFilteredAuthQuotas(false))
     },
     {
       label: m("ui.quota_estimate"),
@@ -142,7 +149,7 @@ function authFileActions(account) {
       checked: settings.quotaEstimate,
       run: () => {
         setDisplaySetting("quotaEstimate", !settings.quotaEstimate);
-        renderAuthFiles(account);
+        renderAuthFiles(false);
       }
     }
   ];
@@ -172,18 +179,17 @@ function readAuthFiles(account, reload = false) {
       return result.files.map((file) => ({
         ...file,
         subscription_until: subscriptions?.get(file.auth_index),
-        usage_query: { auth_index: file.auth_index, ...range }
+        usage_query: { ...authFileQuery(file, account), ...range }
       }));
     },
     reload
   );
 }
 
-function updateAuthFiles(account, files) {
-  const owner = account ? accountUIState : adminUIState;
+function updateAuthFiles(files) {
+  const { authStatusSubmissions } = adminUIState;
   // Status changes awaiting confirmation outlast reads that started before them.
-  for (const file of files)
-    if (owner.authStatusSubmissions?.has(file.auth_index)) file.disabled = owner.authStatusSubmissions.get(file.auth_index);
+  for (const file of files) if (authStatusSubmissions.has(file.auth_index)) file.disabled = authStatusSubmissions.get(file.auth_index);
 }
 
 function authQuotaSessionCurrent(account, owner, generation) {
@@ -191,9 +197,9 @@ function authQuotaSessionCurrent(account, owner, generation) {
 }
 
 // A list read that began before a query was answered would bring back the quota the query replaced.
-function receiveAuthQuota(account, index, quota) {
+function receiveAuthQuota(account, key, quota) {
   const files = authUI(account).files;
-  const file = files.value?.find((item) => item.auth_index === index);
+  const file = files.value?.find((item) => authFileKey(item, account) === key);
   if (file) file.quota = quota;
   if (files.task) guard(() => readAuthFiles(account, true));
 }
@@ -215,27 +221,26 @@ function filteredAuthFiles(account) {
 
 function renderAuthFiles(account) {
   if (account) return renderVisitorAuthFiles();
-  if ($("auth-drawer").open && authDrawer.account === account) renderAuthDrawerFile();
+  if ($("auth-drawer").open) renderAuthDrawerFile();
   const body = $("auth-files-body");
-  if (renderDataPending(body, [authUI(account).files])) return;
-  renderCollection(body, filteredAuthFiles(account), {
-    selection: account ? null : authSelection,
+  if (renderDataPending(body, [authFilesQueries.admin])) return;
+  renderCollection(body, filteredAuthFiles(false), {
+    selection: authSelection,
     headers: [
       { label: m("ui.auth_files"), class: "credential-identity-column" },
       ...credentialMetricHeaders(),
-      { label: credentialColumnHeader(m("ui.quota"), authFileActions(account)), class: "credential-quota-column" },
+      { label: credentialColumnHeader(m("ui.quota"), authFileActions()), class: "credential-quota-column" },
       m("ui.actions")
     ],
     attrs: { class: "credential-table" },
     empty: m("ui.no_auth_files_match_the_filters"),
-    render: (file) => renderAuthFileRow(file, account)
+    render: renderAuthFileRow
   });
 }
 
-function renderAuthFileRow(file, account) {
-  const ui = authUI(account);
-  const loading = ui.owner.authQuotaLoading.has(file.auth_index);
-  const resettable = (!account || resources.account.profile.value?.can_reset_auth_quota === true) && authQuotaResets(file.quota).count > 0;
+function renderAuthFileRow(file) {
+  const loading = adminUIState.authQuotaLoading.has(file.auth_index);
+  const resettable = authQuotaResets(file.quota).count > 0;
   const statusBusy = adminUIState.authStatusSubmissions.has(file.auth_index) || authSelection.running;
   return el(
     "tr",
@@ -260,7 +265,7 @@ function renderAuthFileRow(file, account) {
         )
       )
     ),
-    renderCredentialMetrics(file, modelUsageTooltip(account, file.usage_query)),
+    renderCredentialMetrics(file, modelUsageTooltip(false, file.usage_query)),
     el(
       "td",
       { class: "credential-quota-cell" },
@@ -272,14 +277,14 @@ function renderAuthFileRow(file, account) {
           tabindex: "0",
           "aria-haspopup": "dialog",
           "aria-label": m("ui.view_quota_history"),
-          onclick: () => openAuthDrawer(file, account),
+          onclick: () => openAuthDrawer(file),
           onkeydown: (event) => {
             if (event.key !== "Enter" && event.key !== " ") return;
             event.preventDefault();
-            openAuthDrawer(file, account);
+            openAuthDrawer(file);
           }
         },
-        renderAuthFileQuota(file, account)
+        renderAuthFileQuota(file)
       )
     ),
     el(
@@ -290,20 +295,18 @@ function renderAuthFileRow(file, account) {
         { class: "credential-actions" },
         resettable &&
           credentialActionButton("rotate-cw-clock", m("ui.reset_quota"), {
-            disabled: !canResetAuthQuota(file, account),
-            run: () => resetAuthQuota(file, account)
+            disabled: !canResetAuthQuota(file, false),
+            run: () => resetAuthQuota(file, false)
           }),
         credentialActionButton("refresh", m("ui.update_quotas"), {
           tip: authQuotaRefreshTitle(file) || m("ui.update_quotas"),
-          disabled: !canRefreshAuthQuota(file) || loading || !!ui.owner.authQuotaBatch || (!account && authSelection.running),
+          disabled: !canRefreshAuthQuota(file) || loading || !!adminUIState.authQuotaBatch || authSelection.running,
           className: loading ? "loading" : "",
-          run: () => refreshAuthQuota(file, account)
+          run: () => refreshAuthQuota(file, false)
         }),
-        !account && [
-          credentialTestButton(file, () => renderAuthFiles(false)),
-          credentialActionButton("pencil", m("ui.edit"), { disabled: statusBusy, run: () => editAuthFile(file) }),
-          credentialPowerButton(file, { disabled: statusBusy, toggle: (enabled) => setAuthFileEnabled(file, enabled) })
-        ]
+        credentialTestButton(file, () => renderAuthFiles(false)),
+        credentialActionButton("pencil", m("ui.edit"), { disabled: statusBusy, run: () => editAuthFile(file) }),
+        credentialPowerButton(file, { disabled: statusBusy, toggle: (enabled) => setAuthFileEnabled(file, enabled) })
       )
     )
   );
@@ -368,13 +371,14 @@ function canResetAuthQuota(file, account) {
   if (currentRole !== (account ? "account" : "admin") || (account && resources.account.profile.value?.can_reset_auth_quota !== true))
     return false;
   const owner = account ? accountUIState : adminUIState;
-  return file.quota_supported && !file.disabled && !owner.authQuotaLoading.has(file.auth_index) && authQuotaResets(file.quota).count > 0;
+  if (!file.quota_supported || file.disabled || owner.authQuotaLoading.has(authFileKey(file, account))) return false;
+  return authQuotaResets(file.quota).count > 0;
 }
 
 async function resetAuthQuota(file, account) {
   if (!canResetAuthQuota(file, account)) return;
   const owner = account ? accountUIState : adminUIState;
-  const generation = authQuotaGeneration[account ? "account" : "admin"], index = file.auth_index;
+  const generation = authQuotaGeneration[account ? "account" : "admin"], index = authFileKey(file, account);
   await openActionDialog(
     m("ui.reset_provider_quota", { v0: PROVIDER_LABELS[file.category] || file.category }),
     el(
@@ -399,7 +403,7 @@ async function resetAuthQuota(file, account) {
       renderAuthFiles(account);
       let resetConfirmed = false, cooldownCleared = true;
       try {
-        const params = new URLSearchParams({ auth_index: file.auth_index, auth_name: file.name, auth_revision: file.revision || "" });
+        const params = new URLSearchParams({ ...authFileQuery(file, account), auth_name: file.name, auth_revision: file.revision || "" });
         const path = "/auth-files/quota/reset?" + params;
         // getRandomValues also works on HTTP installations where randomUUID is unavailable.
         const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -438,19 +442,19 @@ async function resetAuthQuota(file, account) {
 async function loadAuthQuota(file, account) {
   const owner = account ? accountUIState : adminUIState;
   const role = account ? "account" : "admin";
-  const generation = authQuotaGeneration[role];
-  if (owner.authQuotaLoading.has(file.auth_index)) return;
-  owner.authQuotaLoading.add(file.auth_index);
-  owner.authQuotaErrors.delete(file.auth_index);
+  const generation = authQuotaGeneration[role], key = authFileKey(file, account);
+  if (owner.authQuotaLoading.has(key)) return;
+  owner.authQuotaLoading.add(key);
+  owner.authQuotaErrors.delete(key);
   try {
-    const path = "/auth-files/quota?auth_index=" + encodeURIComponent(file.auth_index);
+    const path = "/auth-files/quota?" + new URLSearchParams(authFileQuery(file, account));
     const opts = { timeoutMS: AUTH_QUOTA_TIMEOUT_MS };
     const result = account ? await accountAPI(path, opts) : await plugin("GET", path, null, opts);
-    if (authQuotaSessionCurrent(account, owner, generation)) receiveAuthQuota(account, file.auth_index, result);
+    if (authQuotaSessionCurrent(account, owner, generation)) receiveAuthQuota(account, key, result);
   } catch (error) {
     if (error instanceof AuthError || error instanceof StaleRequestError) throw error;
-    if (authQuotaSessionCurrent(account, owner, generation)) owner.authQuotaErrors.set(file.auth_index, error.message || String(error));
-  } finally { if (authQuotaSessionCurrent(account, owner, generation)) owner.authQuotaLoading.delete(file.auth_index); }
+    if (authQuotaSessionCurrent(account, owner, generation)) owner.authQuotaErrors.set(key, error.message || String(error));
+  } finally { if (authQuotaSessionCurrent(account, owner, generation)) owner.authQuotaLoading.delete(key); }
 }
 
 async function refreshAuthQuota(file, account) {
@@ -466,7 +470,9 @@ async function refreshFilteredAuthQuotas(account) {
   const owner = authUI(account).owner;
   const role = account ? "account" : "admin";
   const generation = authQuotaGeneration[role];
-  const files = filteredAuthFiles(account).filter((file) => canRefreshAuthQuota(file) && !owner.authQuotaLoading.has(file.auth_index));
+  const files = filteredAuthFiles(account).filter(
+    (file) => canRefreshAuthQuota(file) && !owner.authQuotaLoading.has(authFileKey(file, account))
+  );
   if (!files.length || owner.authQuotaBatch) return;
   const batch = (owner.authQuotaBatch = { done: 0, total: files.length });
   renderAuthFiles(account);
@@ -487,6 +493,6 @@ async function refreshFilteredAuthQuotas(account) {
     if (owner.authQuotaBatch === batch) owner.authQuotaBatch = null;
     if (generation === authQuotaGeneration[role]) renderAuthFiles(account);
   }
-  if (generation === authQuotaGeneration[role] && !files.some((file) => owner.authQuotaErrors.has(file.auth_index)))
+  if (generation === authQuotaGeneration[role] && !files.some((file) => owner.authQuotaErrors.has(authFileKey(file, account))))
     notify(m("ui.quotas_refreshed"));
 }

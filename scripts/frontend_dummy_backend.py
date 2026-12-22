@@ -980,6 +980,16 @@ KEY_PROFILES = [
      "route_bindings": {"route_ids": [], "models": [], "credential_ids": [], "credential_providers": []}},
     {"label": "临时测试", "plan_id": "project-credit", "spent": 610.33, "concurrency_limit": 1, "current_concurrency": 0,
      "route_bindings": {"route_ids": [], "models": ["gpt-5.5"], "credential_ids": ["sha256:" + "c" * 64], "credential_providers": []}},
+    # Keys without a plan: one account, every account with a concurrency limit, one account whose quota is not queried
+    # yet, and credential access that leaves nothing usable.
+    {"label": "个人开发", "plan_id": "", "spent": 0, "concurrency_limit": 0, "current_concurrency": 1,
+     "route_bindings": {"route_ids": [], "models": [], "credential_ids": [AUTOMATION_CREDENTIAL_REF], "credential_providers": []}},
+    {"label": "公共体验", "plan_id": "", "spent": 0, "concurrency_limit": 4, "current_concurrency": 1,
+     "route_bindings": {"route_ids": [], "models": [], "credential_ids": [], "credential_providers": []}},
+    {"label": "模型评测", "plan_id": "", "spent": 0, "concurrency_limit": 0, "current_concurrency": 0,
+     "route_bindings": {"route_ids": [], "models": [], "credential_ids": [], "credential_providers": [{"source": "auth-files", "provider": "xai"}]}},
+    {"label": "停用渠道", "plan_id": "", "spent": 0, "concurrency_limit": 0, "current_concurrency": 0,
+     "route_bindings": {"route_ids": [], "models": [], "credential_ids": ["sha256:" + "d" * 64], "credential_providers": []}},
 ]
 
 
@@ -1024,12 +1034,13 @@ for key in KEYS:
                 total[metric] += cycle[metric]
 for key in KEYS:
     refresh_key_quota(key)
-KEYS[-2]["in_config"] = False
-KEYS[-2]["deleted_at"] = iso(NOW - timedelta(days=2))
-KEYS[-1]["in_config"] = False
-KEYS[-1]["deleted_at"] = iso(NOW - timedelta(days=1))
-KEYS[-1]["route_bindings"]["route_ids"] = ["economy"]
+KEYS[6]["in_config"] = False
+KEYS[6]["deleted_at"] = iso(NOW - timedelta(days=2))
+KEYS[7]["in_config"] = False
+KEYS[7]["deleted_at"] = iso(NOW - timedelta(days=1))
+KEYS[7]["route_bindings"]["route_ids"] = ["economy"]
 LIVE_KEYS = [key for key in KEYS if not key.get("deleted_at")]
+LIVE_API_KEYS = [f"sk-demo-{index:04d}" for index, key in enumerate(KEYS, 1) if not key.get("deleted_at")]
 REMOVED_API_KEYS = set()
 
 OPENAI_LAB = {"id": "openai", "name": "OpenAI"}
@@ -1282,8 +1293,16 @@ ANTIGRAVITY_EVENT_SAMPLES = [
     event_sample(4, "antigravity · ai-lab@example.com", "antigravity", "gemini-4-argon", "AntigravityExecutor", "high", "auto", 8410, 2930, 120, (2048, 12288, 0, 640), (2, 0.2, 2, 12), auth_index="auth-demo-antigravity"),
 ]
 
+UNBOUND_EVENT_SAMPLES = [
+    event_sample(8, "codex · automation@example.com", "codex", "gpt-5.6-sol", "CodexWebsocketsExecutor", "high", "auto", 6120, 2204, 74, (1422, 88064, 0, 388), (4, 0.4, 5, 20), auth_index="auth-demo-codex-pro"),
+    event_sample(9, "codex · automation@example.com", "codex", "gpt-5.6-luna", "CodexWebsocketsExecutor", "low", "auto", 3180, 1217, 20, (1105, 40960, 0, 142), (0.2, 0.02, 0.25, 1.2), auth_index="auth-demo-codex-pro"),
+    event_sample(9, "claude · platform@example.com", "claude", "claude-sonnet-5-5", "ClaudeExecutor", "", "auto", 5230, 940, 0, (2310, 30720, 1024, 402), (3, .3, 3.75, 15), auth_index="auth-demo-claude"),
+    event_sample(9, "Codex Relay · sk-pro…7f3a", "codex", "gpt-5.5", "CodexWebsocketsExecutor", "high", "auto", 7288, 4130, 188, (8502, 45440, 0, 309), (5, 0.5, 5, 30), auth_index="ai-demo-codex-relay"),
+]
+
 # ERRORS address events by position; add new samples at the end.
-EVENT_SAMPLES = SUCCESS_EVENT_SAMPLES * 2 + FAILURE_EVENT_SAMPLES + UNASSIGNED_EVENT_SAMPLES + ANTIGRAVITY_EVENT_SAMPLES
+EVENT_SAMPLES = (SUCCESS_EVENT_SAMPLES * 2 + FAILURE_EVENT_SAMPLES + UNASSIGNED_EVENT_SAMPLES + ANTIGRAVITY_EVENT_SAMPLES
+                 + UNBOUND_EVENT_SAMPLES)
 
 
 def make_request_events():
@@ -1338,7 +1357,8 @@ def credential_filter_token(scope, credential):
     return hashlib.sha256(payload.encode()).hexdigest()
 
 def credential_filter_options(scope, credentials):
-    return [{"value": credential_filter_token(scope, credential), "label": credential} for credential in credentials]
+    return [{"value": credential_filter_token(scope, credential), "label": visitor_credential_label(scope, credential) if scope else credential}
+            for credential in credentials]
 
 # Each filter's counts cover the rows matching every other selection.
 def count_event_filters(filter_options, rows, query, scope="", errors=False):
@@ -1430,8 +1450,7 @@ def request_event_view(query, scope=""):
         matched.append(entry)
     page = matched[offset:offset + limit] if limit else matched[offset:]
     if scope:
-        page = [{key: value for key, value in entry.items()
-                 if key not in {"scope", "auth_index", "preview", "label"}} for entry in page]
+        page = [visitor_event(scope, entry) for entry in page]
     result = {"entries": page, "total": len(matched), "snapshot_id": str(snapshot), "status_counts": counts}
     if offset == 0:
         count_event_filters(filter_options, time_matched, query, scope)
@@ -1463,21 +1482,6 @@ def account_routing(index):
     return result
 
 
-def account_routing_view(index):
-    models, refs, providers, denied_models, denied_refs, denied_providers = account_routing(index)
-    def credential_view(item):
-        return {"source": item["source"], "provider": item["provider"], "provider_name": item["provider_name"],
-                "name": item["display_name"], "status": item["status"],
-                "denied": item["ref"] in denied_refs or (item["source"], item["provider"]) in denied_providers}
-    return {
-        "models": sorted(models), "denied_models": sorted(denied_models),
-        "credentials": [credential_view(item) for item in CREDENTIALS if item["ref"] in refs or (item["source"], item["provider"]) in providers],
-        "denied_credentials": [credential_view(item) for item in CREDENTIALS if item["ref"] in denied_refs] +
-            [{"source": source, "provider": provider, "provider_wide": True, "denied": True} for source, provider in sorted(denied_providers)],
-        "warnings": [],
-    }
-
-
 def account_auth_files(index):
     _, refs, providers, _, denied_refs, denied_providers = account_routing(index)
     return [item for item in AUTH_FILES
@@ -1490,6 +1494,7 @@ def configured_provider_views(query, account_index=None):
     entries = filter_event_time(REQUEST_EVENTS, query)
     credentials = list(CONFIG_CREDENTIALS.values())
     if account_index is not None:
+        credentials = credentials or list(demo_config_credentials())
         _, refs, providers, _, denied_refs, denied_providers = account_routing(account_index)
         credentials = [item for item in credentials
                        if (not refs and not providers or item["ref"] in refs or ("ai-providers", item["provider"]) in providers)
@@ -1498,6 +1503,206 @@ def configured_provider_views(query, account_index=None):
     return [{**item, "in_flight": 0 if item["disabled"] else (1 if account_index is not None else 3),
              "usage": credential_usage([row for row in entries if row["auth_index"] == item["auth_index"]])
              if item["auth_index"] else None} for item in credentials]
+
+
+# Visitor responses. Each one is built from a list of fields, so an internal field has to be added here to be seen.
+VISITOR_FILE_FIELDS = ("name", "title", "category", "disabled", "unavailable", "in_flight", "quota_supported",
+                       "quota_unavailable_reason", "quota_unavailable_message", "revision", "usage")
+VISITOR_QUOTA_FIELDS = ("fetched_at", "plan", "credit_balance", "credit_currency", "credits_unlimited",
+                        "rate_limit_reset_credits_available_count", "rate_limit_reset_credits")
+VISITOR_QUOTA_ROW_FIELDS = ("label", "group_label", "label_message", "group_message", "label_prefix", "remaining_percent",
+                            "reset_at", "window_seconds", "observed_at", "meter")
+VISITOR_PERIOD_FIELDS = ("start", "end", "reset_at", "end_reason", "used_percent", "plans")
+VISITOR_PROVIDER_FIELDS = ("provider", "type", "disabled", "in_flight", "usage", "balance")
+VISITOR_BALANCE_PARTS = ("ui.balance_topped_up_value", "ui.balance_granted_value", "ui.balance_cash_value", "ui.balance_voucher_value")
+VISITOR_EVENT_FIELDS = (
+    "id", "at", "credential", "provider", "executor_type", "upstream_model", "response_model", "billing_model", "reasoning_effort",
+    "service_tier", "effective_service_tier", "response_service_tier", "failed", "latency_ms", "ttft_ms", "accounting_quality",
+    "price_source", "cost", "reasoning_tokens", "execution", "endpoint", "transport", "stream", "user_agent", "x_forwarded_for",
+    "quota_five_hour", "quota_weekly", "error_body", "status_code", "error_type", "body")
+VISITOR_ACCOUNT_PATHS = {f"{RESOURCE_BASE}/{path}" for path in (
+    "auth-files", "auth-files/quota", "auth-files/quota/reset", "auth-files/history", "usage/models")}
+EMAIL_TOKEN = re.compile(r"(?:[^\W_]|[._%+\-])+@(?:[^\W_]|-)+(?:\.(?:[^\W_]|-)+)*")
+
+
+class VisitorError(Exception):
+    def __init__(self, status, code, message):
+        super().__init__(message)
+        self.status, self.code = status, code
+
+
+def pick(row, fields):
+    return {field: row[field] for field in fields if field in row}
+
+
+def masked_email(match):
+    local, domain = match.group().rsplit("@", 1)
+    if len(local) == 1:
+        local = "*"
+    elif len(local) <= 3:
+        local = local[0] + "*" * (len(local) - 1)
+    else:
+        local = local[:2] + "*" * (len(local) - 3) + local[-1]
+    return local + "@" + domain
+
+
+def mask_emails(value):
+    if isinstance(value, str):
+        return EMAIL_TOKEN.sub(masked_email, value)
+    if isinstance(value, list):
+        return [mask_emails(item) for item in value]
+    if isinstance(value, dict):
+        return {key: mask_emails(item) for key, item in value.items()}
+    return value
+
+
+def visitor_account_id(scope, auth_index):
+    return hashlib.sha256(f"visitor-account:v1\0{scope}\0{auth_index}".encode()).hexdigest()
+
+
+def visitor_credential_label(scope, label):
+    """Replaces a key preview (6 bytes, an ellipsis and 4 bytes, or only asterisks) by a code of the original label."""
+    provider, separator, account = label.rpartition(" · ")
+    raw = account.encode()
+    if separator and (len(raw) == 13 and raw[6:9] == "…".encode() or raw and not raw.strip(b"*")):
+        return provider + separator + "#" + credential_filter_token(scope, label)[:4]
+    return label
+
+
+def visitor_event(scope, entry):
+    return {**pick(entry, VISITOR_EVENT_FIELDS), "credential": visitor_credential_label(scope, entry["credential"])}
+
+
+def visitor_model_rows(scope, auth_index, query):
+    """One key's requests to an account in a window; prefixes narrow them to a quota's models."""
+    def counted(entry):
+        model = entry["upstream_model"]
+        return ((not query.get("include") or model.startswith(tuple(query["include"])))
+                and not model.startswith(tuple(query.get("exclude", []))))
+    window = {name: [query[name]] for name in ("from", "to") if query.get(name)}
+    return [entry for entry in filter_event_time(REQUEST_EVENTS, window)
+            if entry["scope"] == scope and entry["auth_index"] == auth_index and counted(entry)]
+
+
+def visitor_window_usage(scope, auth_index, usage_query):
+    query = pick(usage_query, ("from", "to", "include", "exclude"))
+    rows = visitor_model_rows(scope, auth_index, query)
+    total = credential_usage(rows)
+    return {"usage": {"tokens": total["input_tokens"] + total["output_tokens"], "cost_usd": total["cost_usd"], "charged_in": total["charged_in"]},
+            "usage_query": {**query, "account_id": visitor_account_id(scope, auth_index), "quota": True}}
+
+
+def visitor_quota(scope, auth_index, quota):
+    rows = [{**pick(row, VISITOR_QUOTA_ROW_FIELDS),
+             **(visitor_window_usage(scope, auth_index, row["usage_query"]) if "usage_query" in row else {})} for row in quota["quota"]]
+    return {**pick(quota, VISITOR_QUOTA_FIELDS), "quota": rows}
+
+
+def visitor_auth_file_views(index, query):
+    scope = LIVE_KEYS[index]["scope"]
+    return [{"account_id": visitor_account_id(scope, view["auth_index"]), **pick(view, VISITOR_FILE_FIELDS),
+             **({"quota": visitor_quota(scope, view["auth_index"], view["quota"])} if "quota" in view else {})}
+            for view in auth_file_views(account_auth_files(index), query, scope)]
+
+
+def visitor_account(index, query):
+    """Finds an account among those the key may use; one it may not use is as unknown as one that does not exist."""
+    account_id = query.get("account_id", [""])[0]
+    if not re.fullmatch(r"[0-9a-f]{64}", account_id):
+        raise VisitorError(400, "invalid", "account_id is missing or malformed")
+    scope = LIVE_KEYS[index]["scope"]
+    auth_file = next((item for item in account_auth_files(index) if visitor_account_id(scope, item["auth_index"]) == account_id), None)
+    if auth_file is None:
+        raise VisitorError(404, "not_found", "Account not found")
+    return auth_file
+
+
+def visitor_enabled_account(index, query):
+    auth_file = visitor_account(index, query)
+    if auth_file["disabled"]:
+        raise VisitorError(422, "disabled", "Account is disabled")
+    return auth_file
+
+
+def visitor_auth_file_quota(index, query):
+    auth_index = visitor_enabled_account(index, query)["auth_index"]
+    return visitor_quota(LIVE_KEYS[index]["scope"], auth_index, auth_file_quota({"auth_index": [auth_index]}))
+
+
+def visitor_auth_file_history(index, query):
+    auth_index, scope = visitor_account(index, query)["auth_index"], LIVE_KEYS[index]["scope"]
+    history = auth_file_history({"auth_index": [auth_index]}, scope)
+    windows = [{**pick(window, ("label", "label_message", "group_label", "group_message", "label_prefix")),
+                "periods": [{**pick(period, VISITOR_PERIOD_FIELDS), **visitor_window_usage(scope, auth_index, period["usage_query"])}
+                            for period in window["periods"]]} for window in history["windows"]]
+    return {**pick(history, ("from", "to", "usage")), "windows": windows}
+
+
+def visitor_usage_models(index, query):
+    scope = LIVE_KEYS[index]["scope"]
+    if "account_id" not in query:
+        return usage_models(query, scope)
+    window = {**{name: query[name][0] for name in ("from", "to") if name in query}, **pick(query, ("include", "exclude"))}
+    return {"models": model_usage(visitor_model_rows(scope, visitor_account(index, query)["auth_index"], window))}
+
+
+def preview_key(value):
+    return value[:6] + "…" + value[-4:] if len(value) > 12 else "*" * len(value)
+
+
+def demo_config_credentials():
+    """Stands in for the provider keys that an administrator's page syncs, until one has."""
+    for field, entries in AI_PROVIDER_LISTS.items():
+        kind = field.removesuffix("-api-key")
+        for entry in entries:
+            compatible = field == "openai-compatibility"
+            name = entry["name"] if compatible else AI_PROVIDER_GROUP_NAMES[entry["auth-index"]]
+            for credential in entry.get("api-key-entries") or [entry]:
+                auth_index = credential.get("auth-index", "")
+                yield {
+                    "ref": runtime_credential_ref(auth_index), "auth_index": auth_index, "name": name,
+                    "type": field if compatible else kind,
+                    "provider": "openai-compatible-" + name if compatible else kind,
+                    "key_preview": preview_key(credential.get("api-key", "")),
+                    "disabled": entry.get("disabled", False) or "*" in entry.get("excluded-models", []),
+                    "balance": {"fetched_at": iso(NOW), "balances": [{"amount": 37.07, "currency": "CNY"}]} if name == "deepseek" else None,
+                }
+
+
+def visitor_provider_label(scope, item):
+    """The label the plugin gives the provider's request events, then the visitor's version of it."""
+    name = item["name"] or item["provider"].removeprefix("openai-compatible-")
+    account = item["key_preview"]
+    return visitor_credential_label(scope, name if not account or account.lower() == name.lower() else name + " · " + account)
+
+
+def visitor_balance(balance):
+    return balance and {**balance, "balances": [
+        {**item, "parts": [part for part in item.get("parts", []) if part["label"] in VISITOR_BALANCE_PARTS]} for item in balance["balances"]]}
+
+
+def visitor_provider_views(index, query):
+    scope = LIVE_KEYS[index]["scope"]
+    return [{**pick(item, VISITOR_PROVIDER_FIELDS), "balance": visitor_balance(item["balance"]), "label": visitor_provider_label(scope, item)}
+            for item in configured_provider_views(query, index)]
+
+
+def visitor_routing_view(index):
+    models, refs, providers, denied_models, denied_refs, denied_providers = account_routing(index)
+    restricted = bool(refs or providers or denied_refs or denied_providers)
+    credentials = []
+    if restricted:
+        for item in account_auth_files(index):
+            if not item["disabled"]:
+                credentials.append({"source": "auth-files", "provider": item["category"], "provider_name": item["category"],
+                                    "name": item.get("email") or item["name"].removesuffix(".json"),
+                                    "status": "error" if item["unavailable"] else "active"})
+        for item in visitor_provider_views(index, {}):
+            if not item["disabled"]:
+                name, _, code = item["label"].partition(" · ")
+                credentials.append({"source": "ai-providers", "provider": item["provider"], "provider_name": name, "name": code, "status": "active"})
+    return {"models": sorted(models), "denied_models": sorted(denied_models), "credentials_restricted": restricted,
+            "credentials": credentials, "warnings": []}
 
 
 def refresh_route_counts():
@@ -1703,8 +1908,7 @@ def error_view(query, scope=""):
     limit = max(0, int(query.get("limit", ["0"])[0] or 0))
     page = filtered[offset:offset + limit] if limit else filtered[offset:]
     if scope:
-        page = [{key: value for key, value in entry.items()
-                 if key not in {"scope", "preview", "label", "auth_index"}} for entry in page]
+        page = [visitor_event(scope, entry) for entry in page]
     result = {"entries": page, "total": len(filtered), "snapshot_id": str(snapshot), "error_type_counts": counts}
     if offset == 0:
         result["filter_options"] = {
@@ -1781,6 +1985,8 @@ def analysis_view(query, scope=""):
                 item["preview"] = entry.get("preview", "")
             if field == "credential":
                 item["filter"] = credential_filter_token(scope, key)
+                if scope:
+                    item["key"] = item["label"] = visitor_credential_label(scope, key)
             cost = entry.get("cost", {})
             input_tokens = sum(cost.get(name, 0) for name in (
                 "uncached_input_tokens", "cache_read_tokens", "cache_write_tokens"))
@@ -2060,8 +2266,7 @@ def payload_for(path, query):
             for model, price in REFERENCE_PRICES.items() if term in model.lower()
         ]}
     if path in {"/v0/management/config", "/v0/management/api-keys"}:
-        config = {"api-keys": [f"sk-demo-{index:04d}" for index in range(1, len(LIVE_KEYS) + 1)
-                               if f"sk-demo-{index:04d}" not in REMOVED_API_KEYS]}
+        config = {"api-keys": [api_key for api_key in LIVE_API_KEYS if api_key not in REMOVED_API_KEYS]}
         if path == "/v0/management/config":
             config.update(without_auth_indexes(AI_PROVIDER_LISTS))
         return config
@@ -2145,7 +2350,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_html(body)
             return
         authorization = self.headers.get("Authorization", "")
-        api_keys = [f"sk-demo-{index:04d}" for index in range(1, len(LIVE_KEYS) + 1)]
+        api_keys = LIVE_API_KEYS
         if parsed.path == "/v1/models":
             if not authorization.startswith("Bearer ") or authorization[7:] not in api_keys:
                 self.send_json(401, {"error": {"message": "API Key 无效"}})
@@ -2188,53 +2393,23 @@ class Handler(BaseHTTPRequestHandler):
                 refresh_key_quota(key)
                 self.send_json(200, {"subscription": {"shared_quota": key["shared_quota"], "name": key["plan_name"], "unlimited": key["unlimited"], "blocked": key["blocked"], "windows": key["windows"], "retry_at": key.get("retry_at"), **plan_expiry(key.get("plan_id"))}, "concurrency": {"limit": key["concurrency_limit"], "current": key["current_concurrency"]}})
             elif parsed.path.endswith("/routing"):
-                self.send_json(200, account_routing_view(index))
+                self.send_json(200, mask_emails(visitor_routing_view(index)))
             elif parsed.path.endswith("/currency"):
                 self.send_json(200, {"cny_per_usd": CNY_PER_USD})
             elif parsed.path.endswith("/prices"):
                 self.send_json(200, model_prices(query, include_custom=False))
             elif parsed.path.endswith("/analysis"):
-                self.send_json(200, analysis_view(query, LIVE_KEYS[index]["scope"]))
+                self.send_json(200, mask_emails(analysis_view(query, LIVE_KEYS[index]["scope"])))
             elif parsed.path.endswith("/analysis/speed"):
                 self.send_json(200, analysis_speed_view(query, LIVE_KEYS[index]["scope"]))
             elif parsed.path.endswith("/errors"):
-                self.send_json(200, error_view(query, LIVE_KEYS[index]["scope"]))
+                self.send_json(200, mask_emails(error_view(query, LIVE_KEYS[index]["scope"])))
             elif parsed.path.endswith("/ai-providers"):
-                self.send_json(200, {"providers": configured_provider_views(query, index)})
-            elif parsed.path.endswith("/auth-files"):
-                self.send_json(200, {"files": auth_file_views(account_auth_files(index), query, LIVE_KEYS[index]["scope"])})
-            elif parsed.path.endswith("/auth-files/quota"):
-                allowed = {
-                    item["auth_index"] for item in account_auth_files(index)
-                }
-                auth_index = query.get("auth_index", [""])[0]
-                payload = auth_file_quota(query) if auth_index in allowed else None
-                if payload is None:
-                    self.send_json(404, {"error": {"message": "认证文件不存在或不支持限额查询"}})
-                else:
-                    self.send_json(200, payload)
-            elif parsed.path.endswith("/usage/models"):
-                allowed = {item["auth_index"] for item in account_auth_files(index)}
-                provider_refs = {item["ref"] for item in configured_provider_views(query, index) if item["auth_index"]}
-                if ("credential_ref" in query and query["credential_ref"][0] not in provider_refs or
-                        "credential_ref" not in query and query.get("auth_index", [None])[0] not in allowed | {None}):
-                    self.send_json(404, {"error": {"message": "Credential not found"}})
-                else:
-                    self.send_json(200, usage_models(query, LIVE_KEYS[index]["scope"]))
-            elif parsed.path.endswith("/auth-files/history"):
-                allowed = {item["auth_index"] for item in account_auth_files(index)}
-                payload = auth_file_history(query, LIVE_KEYS[index]["scope"]) if query.get("auth_index", [""])[0] in allowed else None
-                if payload is None:
-                    self.send_json(404, {"error": {"message": "认证文件不存在"}})
-                else:
-                    self.send_json(200, payload)
-            elif parsed.path.endswith("/auth-files/quota/reset"):
-                if not self.allow_api_key_quota_reset:
-                    self.send_json(403, {"error": {"message": "Quota resets are disabled for API key users"}})
-                else:
-                    self.reset_auth_quota(parsed, account_auth_files(index))
+                self.send_json(200, mask_emails({"providers": visitor_provider_views(index, query)}))
+            elif parsed.path in VISITOR_ACCOUNT_PATHS:
+                self.send_visitor_account(parsed, query, index)
             elif parsed.path.endswith("/events"):
-                self.send_json(200, request_event_view(query, LIVE_KEYS[index]["scope"]))
+                self.send_json(200, mask_emails(request_event_view(query, LIVE_KEYS[index]["scope"])))
             return
         payload = payload_for(parsed.path, query)
         if payload is None:
@@ -2245,8 +2420,34 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self.handle_mutation()
 
-    def reset_auth_quota(self, parsed, files):
-        query = parse_qs(parsed.query, keep_blank_values=True)
+    def send_visitor_account(self, parsed, query, index):
+        path = parsed.path.removeprefix(RESOURCE_BASE)
+        try:
+            if any(name in query for name in ("auth_index", "credential_ref", "provider")):
+                raise VisitorError(400, "invalid", "This parameter is not available to API keys")
+            if path == "/auth-files":
+                payload = {"files": visitor_auth_file_views(index, query)}
+            elif path == "/auth-files/quota":
+                payload = visitor_auth_file_quota(index, query)
+            elif path == "/auth-files/history":
+                payload = visitor_auth_file_history(index, query)
+            elif path == "/usage/models":
+                payload = visitor_usage_models(index, query)
+            elif not self.allow_api_key_quota_reset:
+                raise VisitorError(403, "forbidden", "Quota resets are disabled for API key users")
+            else:
+                auth_file = visitor_enabled_account(index, query)
+                # The page knows the masked name, which stands for the account's own.
+                if query.get("auth_name") == [mask_emails(auth_file["name"])]:
+                    query["auth_name"] = [auth_file["name"]]
+                self.reset_auth_quota({**query, "auth_index": [auth_file["auth_index"]]}, [auth_file])
+                return
+        except VisitorError as error:
+            self.send_json(error.status, {"error": {"code": error.code, "message": str(error)}})
+        else:
+            self.send_json(200, mask_emails(payload))
+
+    def reset_auth_quota(self, query, files):
         auth_index = query.get("auth_index", [""])[0]
         auth_file = next((item for item in files if item["auth_index"] == auth_index), None)
         quota = AUTH_FILE_QUOTAS.get(auth_index)
@@ -2291,7 +2492,7 @@ class Handler(BaseHTTPRequestHandler):
             request_body = json.dumps(self.mutation_view.get("data") or {}).encode()
         route = self.command, parsed.path
         if route == ("POST", f"{API_BASE}/auth-files/quota/reset"):
-            self.reset_auth_quota(parsed, AUTH_FILES)
+            self.reset_auth_quota(parse_qs(parsed.query, keep_blank_values=True), AUTH_FILES)
         elif route == ("POST", "/v0/management/api-call"):
             body = json.loads(request_body or b"{}")
             credential = next((item for item in ai_provider_credentials() if item["auth-index"] == body.get("auth_index")), None)

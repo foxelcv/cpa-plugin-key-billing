@@ -4,7 +4,6 @@ import (
 	"regexp"
 	"strings"
 
-	"cpa-key-billing/internal/billing"
 	"cpa-key-billing/internal/messages"
 )
 
@@ -49,17 +48,13 @@ func maskAPIKeyPayload(payload any) (any, bool) {
 	case accountProfileResponse:
 		value.Identity.Label = maskEmails(value.Identity.Label)
 		return value, true
-	case accountSubscriptionResponse:
+	case visitorSubscription:
 		value.Subscription.Name = maskEmails(value.Subscription.Name)
 		return value, true
 	case accountRoutingResponse:
 		for i := range value.Credentials {
+			value.Credentials[i].ProviderName = maskEmails(value.Credentials[i].ProviderName)
 			value.Credentials[i].Name = maskEmails(value.Credentials[i].Name)
-			value.Credentials[i].NameMessage = maskMessage(value.Credentials[i].NameMessage)
-		}
-		for i := range value.DeniedCredentials {
-			value.DeniedCredentials[i].Name = maskEmails(value.DeniedCredentials[i].Name)
-			value.DeniedCredentials[i].NameMessage = maskMessage(value.DeniedCredentials[i].NameMessage)
 		}
 		for i := range value.Warnings {
 			value.Warnings[i] = maskEmails(value.Warnings[i])
@@ -68,45 +63,34 @@ func maskAPIKeyPayload(payload any) (any, bool) {
 			value.WarningMessages[i] = maskMessage(value.WarningMessages[i])
 		}
 		return value, true
-	case billing.RequestEventView:
+	case visitorEventList:
 		for i := range value.Entries {
-			value.Entries[i].Account = maskEmails(value.Entries[i].Account)
 			value.Entries[i].Credential = maskEmails(value.Entries[i].Credential)
 			value.Entries[i].ErrorBody = maskEmails(value.Entries[i].ErrorBody)
 			if execution := value.Entries[i].Execution; execution != nil {
-				masked := *execution
-				masked.RequestID = maskEmails(masked.RequestID)
-				masked.TraceID = maskEmails(masked.TraceID)
-				masked.SessionID = maskEmails(masked.SessionID)
-				masked.ParentSessionID = maskEmails(masked.ParentSessionID)
-				masked.AccessProvider = maskEmails(masked.AccessProvider)
-				value.Entries[i].Execution = &masked
+				execution.RequestID = maskEmails(execution.RequestID)
+				execution.TraceID = maskEmails(execution.TraceID)
+				execution.SessionID = maskEmails(execution.SessionID)
+				execution.ParentSessionID = maskEmails(execution.ParentSessionID)
+				execution.AccessProvider = maskEmails(execution.AccessProvider)
 			}
 		}
-		if value.Filters != nil {
-			for i := range value.Filters.CredentialOptions {
-				value.Filters.CredentialOptions[i].Label = maskEmails(value.Filters.CredentialOptions[i].Label)
-			}
-		}
+		maskFilterOptions(value.Filters)
 		return value, true
-	case billing.RequestErrorView:
+	case visitorErrorList:
 		for i := range value.Entries {
 			value.Entries[i].Credential = maskEmails(value.Entries[i].Credential)
 			value.Entries[i].Body = maskEmails(value.Entries[i].Body)
 		}
-		if value.Filters != nil {
-			for i := range value.Filters.CredentialOptions {
-				value.Filters.CredentialOptions[i].Label = maskEmails(value.Filters.CredentialOptions[i].Label)
-			}
-		}
+		maskFilterOptions(value.Filters)
 		return value, true
-	case billing.AnalysisView:
+	case visitorAnalysis:
 		for i := range value.UsageDistribution.Credentials {
 			value.UsageDistribution.Credentials[i].Key = maskEmails(value.UsageDistribution.Credentials[i].Key)
 			value.UsageDistribution.Credentials[i].Label = maskEmails(value.UsageDistribution.Credentials[i].Label)
 		}
 		return value, true
-	case authFileListResponse:
+	case visitorAccountList:
 		for i := range value.Files {
 			value.Files[i].Name = maskEmails(value.Files[i].Name)
 			value.Files[i].Title = maskEmails(value.Files[i].Title)
@@ -115,17 +99,32 @@ func maskAPIKeyPayload(payload any) (any, bool) {
 			maskQuota(value.Files[i].Quota)
 		}
 		return value, true
-	case *authFileQuota:
+	case visitorProviderList:
+		for i := range value.Providers {
+			value.Providers[i].Provider = maskEmails(value.Providers[i].Provider)
+			value.Providers[i].Label = maskEmails(value.Providers[i].Label)
+		}
+		return value, true
+	case *visitorQuota:
 		maskQuota(value)
 		return value, true
-	case []billing.PriceRow, billing.AnalysisSpeedView:
+	case []visitorPrice, visitorSpeed:
 		return value, true
 	default:
 		return payload, false
 	}
 }
 
-func maskQuota(quota *authFileQuota) {
+func maskFilterOptions(filters *visitorFilterOptions) {
+	if filters == nil {
+		return
+	}
+	for i := range filters.CredentialOptions {
+		filters.CredentialOptions[i].Label = maskEmails(filters.CredentialOptions[i].Label)
+	}
+}
+
+func maskQuota(quota *visitorQuota) {
 	if quota == nil {
 		return
 	}

@@ -17,7 +17,6 @@ type KeyView struct {
 
 	PlanID             string            `json:"plan_id,omitempty"`
 	PlanName           string            `json:"plan_name,omitempty"`
-	VisitorHistory     string            `json:"visitor_history"`
 	Disabled           bool              `json:"disabled"`
 	GuardTier          string            `json:"guard_tier,omitempty"`
 	GuardProfile       string            `json:"guard_profile,omitempty"`
@@ -74,7 +73,6 @@ func (s *Store) keyView(state *State, scope string, key *KeyState, plan *Plan, n
 		CreatedAt:          key.CreatedAt,
 		PlanID:             key.PlanID,
 		PlanName:           planName,
-		VisitorHistory:     NormalizeVisitorHistory(key.VisitorHistory),
 		Disabled:           key.Disabled,
 		GuardTier:          key.GuardTier,
 		GuardProfile:       key.GuardProfile,
@@ -248,27 +246,6 @@ func (s *Store) KeyDisabled(scope string) bool {
 		disabled = key != nil && key.Disabled
 	})
 	return disabled
-}
-
-func (s *Store) SetVisitorHistory(scope, mode string) error {
-	scope = normalizeScope(scope)
-	if scope == "" {
-		return invalidf("API key identifier is required")
-	}
-	mode = NormalizeVisitorHistory(mode)
-
-	_, err := editConfiguration(s, func(state *State) (struct{}, Changes, error) {
-		key := state.Keys[scope]
-		if key == nil {
-			return struct{}{}, Changes{}, notFoundf("API key %q does not exist", scope)
-		}
-		key.VisitorHistory = mode
-		if key.CreatedAt.IsZero() {
-			key.CreatedAt = time.Now().UTC()
-		}
-		return struct{}{}, Changes{Keys: []string{scope}}, nil
-	})
-	return err
 }
 
 func (s *Store) LiveScope(scopes []string) string {

@@ -16,5 +16,5 @@ func (a *App) cacheStatus(req ManagementRequest, access viewAccess) ManagementRe
 	if !found {
 		return apiKeyJSONError(http.StatusNotFound, "not_found", "Session not found")
 	}
-	return apiKeyJSON(http.StatusOK, view)
+	return apiKeyJSON(http.StatusOK, visitorCacheStatus(view))
 }

@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"net/url"
@@ -279,7 +280,11 @@ func TestQuotaHistoryFollowsPlanChangesAndMatchesCurrentUsage(t *testing.T) {
 	})
 	history := func(access viewAccess) authFileHistoryResponse {
 		t.Helper()
-		response := app.authFileHistory(ManagementRequest{Query: url.Values{"auth_index": {"codex-1"}}}, access)
+		query := url.Values{"auth_index": {"codex-1"}}
+		if access.APIKey {
+			query = url.Values{"account_id": {visitorAccountID(access.Scope, "codex-1")}}
+		}
+		response := app.authFileHistory(ManagementRequest{Query: query}, access)
 		var result authFileHistoryResponse
 		if response.StatusCode != http.StatusOK || json.Unmarshal(response.Body, &result) != nil {
 			t.Fatalf("status = %d, body = %s", response.StatusCode, response.Body)
@@ -337,6 +342,100 @@ func TestQuotaHistoryFollowsPlanChangesAndMatchesCurrentUsage(t *testing.T) {
 	if scoped.Usage.Requests != 5 || scoped.Windows[1].Periods[0].Usage.Tokens != 800 {
 		t.Fatalf("scoped history: %+v", scoped)
 	}
+	// A visitor's window reads back as the same usage, which leaves out the other provider's request; the account's does not.
+	visitor := viewAccess{APIKey: true, Tracked: true, Scope: billing.CallerScope("sk-dummy-two")}
+	models := func(query url.Values) (tokens int64) {
+		t.Helper()
+		response := app.usageModels(ManagementRequest{Query: query}, visitor)
+		var result visitorModelUsageList
+		if response.StatusCode != http.StatusOK || json.Unmarshal(response.Body, &result) != nil {
+			t.Fatalf("status = %d, body = %s", response.StatusCode, response.Body)
+		}
+		for _, model := range result.Models {
+			tokens += model.InputTokens
+		}
+		return tokens
+	}
+	account := url.Values{"account_id": {visitorAccountID(visitor.Scope, "codex-1")}}
+	var own visitorAccountHistory
+	if response := app.authFileHistory(ManagementRequest{Query: account}, visitor); json.Unmarshal(response.Body, &own) != nil || len(own.Windows) != 2 {
+		t.Fatalf("visitor history = %s", response.Body)
+	}
+	for _, window := range own.Windows {
+		period := window.Periods[0]
+		var raw map[string]any
+		if err := json.Unmarshal(mustMarshal(t, period.UsageQuery), &raw); err != nil {
+			t.Fatal(err)
+		}
+		query := url.Values{}
+		for name, value := range raw {
+			items, ok := value.([]any)
+			if !ok {
+				items = []any{value}
+			}
+			for _, item := range items {
+				query.Add(name, fmt.Sprint(item))
+			}
+		}
+		if got := models(query); got != period.Usage.Tokens || got == 0 {
+			t.Errorf("models of %v add up to %d, want %d", query, got, period.Usage.Tokens)
+		}
+	}
+	if got := models(account); got != own.Usage.InputTokens {
+		t.Errorf("models of the account add up to %d, want %d", got, own.Usage.InputTokens)
+	}
+}
+
+func TestVisitorQuotaUsageStopsAfter30Days(t *testing.T) {
+	app, _ := newAppWithPriceAndState(t, true)
+	now, day := app.store.Now(), 24*time.Hour
+	weekStart, monthReset := now.Add(-33*day).Truncate(time.Second), now.Add(6*time.Hour).Truncate(time.Second)
+	for _, event := range []struct {
+		at     time.Time
+		tokens int64
+	}{{now.Add(-32 * day), 100}, {now.Add(-30*day - time.Hour), 200}, {now.Add(-29 * day), 400}} {
+		publishUsageRecord(t, app, UsageRecord{Provider: "codex", AuthType: "oauth", AuthIndex: "codex-1", APIKey: "sk-dummy-one",
+			Model: "gpt-5.5", RequestedAt: event.at, Detail: UsageDetail{InputTokens: event.tokens, TotalTokens: event.tokens},
+			ResponseHeaders: http.Header{"X-Codex-Plan-Type": {"plus"}, "X-Codex-Active-Limit": {"premium"},
+				"X-Codex-Primary-Used-Percent": {"40"}, "X-Codex-Primary-Window-Minutes": {"10080"},
+				"X-Codex-Primary-Reset-At": {strconv.FormatInt(weekStart.Add(7*day).Unix(), 10)}}})
+	}
+	credential := quotaCredential{"codex-1", "codex"}
+	for _, tc := range []struct {
+		scope           string
+		from            func(start time.Time) time.Time
+		current, period int64
+	}{
+		{"", func(start time.Time) time.Time { return start }, 600, 700},
+		{billing.CallerScope("sk-dummy-one"), func(time.Time) time.Time { return now.Add(-quotaHistoryRange) }, 400, 400},
+	} {
+		// A billing month can be longer than the 30 days.
+		quota := authFileQuota{Quota: []quotaRow{{Label: "Monthly limit", WindowSeconds: int64(31 * day / time.Second),
+			ResetAt: monthReset.Format(time.RFC3339), Meter: &quotaMeter{}}}}
+		if err := app.attachQuotaUsage(tc.scope, map[quotaCredential]*authFileQuota{credential: &quota}); err != nil {
+			t.Fatal(err)
+		}
+		history, err := app.readAuthFileHistory(credential, tc.scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if quota.Quota[0].Usage == nil || len(history.Windows) != 1 || len(history.Windows[0].Periods) != 1 {
+			t.Fatalf("quota = %+v, history = %+v", quota, history)
+		}
+		period := history.Windows[0].Periods[0]
+		if !period.Start.Equal(weekStart) {
+			t.Errorf("scoped=%v: the period starts at %v, want %v", tc.scope != "", period.Start, weekStart)
+		}
+		check := func(name string, usage billing.UsageTotal, query billing.UsageQuery, start time.Time, tokens int64) {
+			t.Helper()
+			// The clock runs on between the reads.
+			if offset := query.From.Sub(tc.from(start)); usage.Tokens != tokens || offset < 0 || offset > time.Minute {
+				t.Errorf("scoped=%v %s: %d tokens from %v, want %d", tc.scope != "", name, usage.Tokens, query.From, tokens)
+			}
+		}
+		check("current", *quota.Quota[0].Usage, *quota.Quota[0].UsageQuery, monthReset.Add(-31*day), tc.current)
+		check("history", period.Usage, period.UsageQuery, weekStart, tc.period)
+	}
 }
 
 func TestQuotaHistoryListsPeriodsThatBeganBeforeTheRangeWhole(t *testing.T) {
@@ -367,7 +466,7 @@ func TestQuotaHistoryListsPeriodsThatBeganBeforeTheRangeWhole(t *testing.T) {
 			Model: event.model, RequestedAt: hour(event.at), ResponseHeaders: event.headers,
 			Detail: UsageDetail{InputTokens: event.tokens, TotalTokens: event.tokens}})
 	}
-	history, err := app.readAuthFileHistory(quotaCredential{"codex-1", "codex"}, "", time.Time{})
+	history, err := app.readAuthFileHistory(quotaCredential{"codex-1", "codex"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +488,7 @@ func TestQuotaHistoryListsPeriodsThatBeganBeforeTheRangeWhole(t *testing.T) {
 	}
 }
 
-func TestQuotaEstimateProjectsAccountUsageWithOwnShare(t *testing.T) {
+func TestQuotaEstimateProjectsAccountUsage(t *testing.T) {
 	app, _ := newAppWithPriceAndState(t, true)
 	now := app.store.Now().Truncate(time.Second)
 	for _, event := range []struct {
@@ -404,31 +503,17 @@ func TestQuotaEstimateProjectsAccountUsageWithOwnShare(t *testing.T) {
 		map[string]any{"window": "weekly", "remainingFraction": 0.6, "resetTime": now.Add(24 * time.Hour).Format(time.RFC3339)},
 		map[string]any{"window": "5h", "remainingFraction": 1.0, "resetTime": now.Add(time.Hour).Format(time.RFC3339)},
 	}}}
-	own := billing.CallerScope("sk-dummy-one")
 	quota := authFileQuota{Quota: antigravityQuotaRows(map[string]any{"groups": groups})}
 	quotas := map[quotaCredential]*authFileQuota{{"ag-1", "antigravity"}: &quota}
-	if err := app.attachQuotaUsage(own, quotas); err != nil {
+	if err := app.attachQuotaUsage("", quotas); err != nil {
 		t.Fatal(err)
 	}
-	if err := app.attachQuotaEstimates(own, own, quotas); err != nil {
-		t.Fatal(err)
-	}
-	weekly := quota.Quota[1]
-	if weekly.Usage == nil || weekly.Usage.Tokens != 300 {
-		t.Fatalf("visitor usage should stay key-scoped: %+v", weekly.Usage)
-	}
-	estimate := weekly.Estimate
-	if estimate == nil || estimate.Used.Tokens != 1200 || estimate.Full.Tokens != 3000 ||
-		estimate.OwnShare == nil || math.Abs(*estimate.OwnShare-0.25) > 1e-9 || math.Abs(estimate.UsedPercent-40) > 1e-9 {
+	attachQuotaEstimates(quotas)
+	estimate := quota.Quota[1].Estimate
+	if estimate == nil || estimate.Used.Tokens != 1200 || estimate.Full.Tokens != 3000 || math.Abs(estimate.UsedPercent-40) > 1e-9 {
 		t.Fatalf("estimate = %+v", estimate)
 	}
 	if quota.Quota[0].Estimate != nil {
 		t.Fatalf("an unused window cannot be projected: %+v", quota.Quota[0].Estimate)
-	}
-	if err := app.attachQuotaEstimates("", "", quotas); err != nil {
-		t.Fatal(err)
-	}
-	if quota.Quota[1].Estimate == nil || quota.Quota[1].Estimate.OwnShare != nil {
-		t.Fatalf("admin estimate must not carry a key share: %+v", quota.Quota[1].Estimate)
 	}
 }

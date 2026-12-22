@@ -629,14 +629,6 @@ tbody tr:hover { background: var(--bg-hover); }
   background: color-mix(in srgb, var(--text-primary) 8%, transparent);
   overflow: hidden;
   min-width: 56px;
-  position: relative;
-}
-.bar-own {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  background: color-mix(in srgb, #3b82f6 60%, transparent);
-  border-radius: 0 999px 999px 0;
 }
 .bar-fill { display: block; height: 100%; border-radius: inherit; transition: width 360ms cubic-bezier(0.23, 1, 0.32, 1); }
 .bar-fill.high { background: var(--quota-high-color); }

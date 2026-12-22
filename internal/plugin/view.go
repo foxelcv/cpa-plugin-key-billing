@@ -3,6 +3,7 @@ package plugin
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -99,11 +100,7 @@ func (a *App) routeResource(req ManagementRequest, suffix string) ManagementResp
 
 func (a *App) analysis(req ManagementRequest, access viewAccess) ManagementResponse {
 	if access.APIKey && !access.Tracked {
-		return viewJSON(access, http.StatusOK, billing.AnalysisView{
-			UsageDistribution: billing.UsageDistribution{
-				APIKeys: []billing.AnalysisComposition{}, Models: []billing.AnalysisComposition{}, Credentials: []billing.AnalysisComposition{},
-			},
-		})
+		return viewJSON(access, http.StatusOK, newVisitorAnalysis(access.Scope, billing.AnalysisView{}))
 	}
 	query, err := analysisQuery(req, access)
 	if err != nil {
@@ -113,18 +110,21 @@ func (a *App) analysis(req ManagementRequest, access viewAccess) ManagementRespo
 	if err != nil {
 		return viewErrorResponse(access, err)
 	}
-	if access.APIKey || query.KeyScope != "" || query.KeyScopeEmpty {
+	if query.KeyScope != "" || query.KeyScopeEmpty {
 		view.UsageDistribution.APIKeys = []billing.AnalysisComposition{}
 	}
 	for i := range view.UsageDistribution.Credentials {
 		view.UsageDistribution.Credentials[i].Filter = credentialFilterToken(access.Scope, view.UsageDistribution.Credentials[i].Key)
+	}
+	if access.APIKey {
+		return viewJSON(access, http.StatusOK, newVisitorAnalysis(access.Scope, view))
 	}
 	return viewJSON(access, http.StatusOK, view)
 }
 
 func (a *App) analysisSpeed(req ManagementRequest, access viewAccess) ManagementResponse {
 	if access.APIKey && !access.Tracked {
-		return viewJSON(access, http.StatusOK, billing.AnalysisSpeedView{Trend: []billing.SpeedTrendPoint{}})
+		return viewJSON(access, http.StatusOK, newVisitorSpeed(billing.AnalysisSpeedView{}))
 	}
 	query, err := analysisQuery(req, access)
 	if err != nil {
@@ -137,6 +137,9 @@ func (a *App) analysisSpeed(req ManagementRequest, access viewAccess) Management
 	if err != nil {
 		return viewErrorResponse(access, err)
 	}
+	if access.APIKey {
+		return viewJSON(access, http.StatusOK, newVisitorSpeed(view))
+	}
 	return viewJSON(access, http.StatusOK, view)
 }
 
@@ -144,43 +147,38 @@ func (a *App) usageModels(req ManagementRequest, access viewAccess) ManagementRe
 	if access.APIKey && !access.Tracked {
 		return apiKeyUnauthorized()
 	}
-	query := billing.UsageQuery{AuthIndex: strings.TrimSpace(req.Query.Get("auth_index")), Provider: strings.TrimSpace(req.Query.Get("provider")),
-		ModelMatch: billing.ModelMatch{Include: req.Query["include"], Exclude: req.Query["exclude"]}}
+	query := billing.UsageQuery{ModelMatch: billing.ModelMatch{Include: req.Query["include"], Exclude: req.Query["exclude"]}}
 	if err := timeRangeParams(req.Query, &query.From, &query.To); err != nil {
 		return viewErrorResponse(access, err)
 	}
-	if req.Query.Has("credential_ref") {
-		ref := req.Query.Get("credential_ref")
-		credential, ok := a.visibleConfigCredentials(access)[ref]
-		if !ok || credential.AuthIndex == "" {
-			return viewJSONError(access, http.StatusNotFound, "not_found", "Configured credential does not exist")
-		}
-		query.AuthIndex = credential.AuthIndex
-	} else if req.Query.Has("auth_index") {
-		if access.APIKey {
-			if selected, failure := a.resolveAuthFile(req, access); selected == nil {
+	if access.APIKey {
+		if req.Query.Has("account_id") || hasAdministratorSelector(req.Query) {
+			selected, failure := a.resolveAuthFile(req, access)
+			if selected == nil {
 				return failure
 			}
-		} else if query.AuthIndex == "" || len(query.AuthIndex) > 512 {
+			query.AuthIndex = selected.AuthIndex
+			if req.Query.Has("quota") {
+				query.Provider = authCategory(selected.Type)
+			}
+			query.From = a.visitorAccountFrom(query.From, query.To)
+		}
+	} else {
+		query.AuthIndex, query.Provider = strings.TrimSpace(req.Query.Get("auth_index")), strings.TrimSpace(req.Query.Get("provider"))
+		if req.Query.Has("credential_ref") {
+			credential, ok := a.store.ConfigCredentials()[req.Query.Get("credential_ref")]
+			if !ok || credential.AuthIndex == "" {
+				return viewJSONError(access, http.StatusNotFound, "not_found", "Configured credential does not exist")
+			}
+			query.AuthIndex = credential.AuthIndex
+		} else if req.Query.Has("auth_index") && (query.AuthIndex == "" || len(query.AuthIndex) > 512) {
 			return viewJSONError(access, http.StatusBadRequest, "invalid", "Invalid auth file identifier")
 		}
-	}
-	if !access.APIKey {
 		if key, empty := keyScopeFilter(req.Query); key != "" || empty {
 			query.KeyScopes = []string{key}
 		}
 	}
 	scope, values := access.usageScope(), req.Query["value"]
-	if access.APIKey && (query.AuthIndex != "" || req.Query.Has("credential_ref")) {
-		policy := a.visitorUsage(access)
-		scope = policy.Scope
-		if query.From.IsZero() || query.From.Before(policy.HistoryFrom) {
-			query.From = policy.HistoryFrom
-		}
-		if !query.To.IsZero() && !query.From.Before(query.To) {
-			query.From = query.To
-		}
-	}
 	switch dimension := req.Query.Get("dimension"); {
 	case dimension == "":
 	case len(values) == 0:
@@ -208,6 +206,9 @@ func (a *App) usageModels(req ManagementRequest, access viewAccess) ManagementRe
 	models, err := a.store.UsageByModel(scope, query)
 	if err != nil {
 		return viewErrorResponse(access, err)
+	}
+	if access.APIKey {
+		return viewJSON(access, http.StatusOK, newVisitorModelUsageList(models))
 	}
 	return viewJSON(access, http.StatusOK, map[string][]billing.ModelUsage{"models": models})
 }
@@ -303,6 +304,22 @@ func viewDetailedError(access viewAccess, status int, code string, err error) Ma
 		response = protectAPIKeyResponse(access, response, false)
 	}
 	return response
+}
+
+// viewAccountError reports a failed account request with 424 rather than 502: reverse proxies such as
+// Cloudflare Tunnel replace 502 bodies with their own page, hiding the upstream reason.
+// Host errors name the auth index, which visitors know only as their account ID.
+func viewAccountError(access viewAccess, code string, err error, file hostAuthFile) ManagementResponse {
+	detail := messages.FromError(err)
+	if access.APIKey {
+		accountID := visitorAccountID(access.Scope, file.AuthIndex)
+		detail.Text = strings.ReplaceAll(detail.Text, file.AuthIndex, accountID)
+		detail.Params = maps.Clone(detail.Params)
+		for name, value := range detail.Params {
+			detail.Params[name] = strings.ReplaceAll(value, file.AuthIndex, accountID)
+		}
+	}
+	return protectAPIKeyResponse(access, jsonMessageError(http.StatusFailedDependency, code, detail), false)
 }
 
 func viewErrorResponse(access viewAccess, err error) ManagementResponse {

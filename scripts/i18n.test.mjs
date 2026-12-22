@@ -4,6 +4,7 @@ import vm from "node:vm";
 import test from "node:test";
 import { parse } from "@babel/parser";
 import { parse as parseHTML } from "parse5";
+import "./visitor.test.mjs"; // runs with the listed test files
 
 const root = new URL("../internal/plugin/web/", import.meta.url);
 const read = (name) => fs.readFileSync(new URL(name, root), "utf8");
@@ -39,7 +40,7 @@ test("visible HTML copy is localized, with English fallbacks matching the catalo
     }
     if (node.nodeName === "#text" && /[a-zA-Z]/.test(node.value) && !translated) {
       const text = node.value.trim();
-      assert.ok(technicalLabels.has(text) || /^:\s*v\d+\.\d+\.\d+$/.test(text), `Untranslated HTML text: ${text}`);
+      assert.ok(technicalLabels.has(text) || /^:\s*v\d+(?:\.\d+){2,3}$/.test(text), `Untranslated HTML text: ${text}`);
     }
     for (const attr of ["title", "aria-label", "placeholder"]) {
       if (!attrs[attr]) continue;

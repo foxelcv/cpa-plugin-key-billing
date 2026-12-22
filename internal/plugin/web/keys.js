@@ -1,18 +1,5 @@
 const CONCURRENCY_OPTIONS = [0, 1, 2, 3, 5, 10, 20, 50];
 
-const VISITOR_HISTORY_OPTIONS = [
-  { value: "since_created", label: "ui.visitor_history_since_created" },
-  { value: "full", label: "ui.visitor_history_full" },
-  { value: "key_scoped", label: "ui.visitor_history_key_scoped" }
-];
-
-async function saveVisitorHistory(view, mode) {
-  await submitKeyChange(view.scope, async () => {
-    await mutateAdmin("POST", "/keys/visitor-history", { scope: view.scope, visitor_history: mode });
-    notify(m("ui.visitor_history_updated"));
-  });
-}
-
 async function saveKeyDisabled(view, disabled) {
   await submitKeyChange(view.scope, async () => {
     await writeKeysDisabled([view.scope], disabled);
@@ -277,7 +264,6 @@ function renderKeys() {
       m("ui.subscription_plans"),
       m("ui.routing_rules"),
       m("ui.concurrency_limit"),
-      m("ui.visitor_history"),
       m("ui.guard_column"),
       m("ui.subscription_quota"),
       m("ui.status"),
@@ -357,25 +343,6 @@ function renderKeys() {
         el("span", { class: "small muted", text: m("ui.current_value", { v0: int(view.current_concurrency) }) })
       );
 
-      const currentVisitorHistory = view.visitor_history || "since_created";
-      const visitorHistory = el(
-        "ui-select",
-        {
-          "aria-label": m("ui.visitor_history_for_value", { v0: name }),
-          disabled: deleted || saving,
-          "data-tip": m("ui.visitor_history_tip"),
-          onchange: (event) =>
-            guard(async () => {
-              const value = event.target.value;
-              event.target.value = currentVisitorHistory;
-              await saveVisitorHistory(view, value);
-            })
-        },
-        VISITOR_HISTORY_OPTIONS.map((option) =>
-          el("option", { value: option.value, selected: option.value === currentVisitorHistory, text: m(option.label) })
-        )
-      );
-
       const enabledSwitch = switchControl({
         input: el("input", {
           type: "checkbox",
@@ -412,7 +379,6 @@ function renderKeys() {
         el("td", {}, select),
         el("td", {}, renderKeyRoutes(view)),
         el("td", {}, concurrency),
-        el("td", {}, visitorHistory),
         el("td", {}, renderKeyGuard(view, deleted || saving)),
         el("td", {}, usage),
         el(

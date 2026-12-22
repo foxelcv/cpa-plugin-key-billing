@@ -75,6 +75,9 @@ func (a *App) aiProviders(req ManagementRequest, access viewAccess) ManagementRe
 		}
 		return left.Ref < right.Ref
 	})
+	if access.APIKey {
+		return viewJSON(access, http.StatusOK, newVisitorProviderList(access.Scope, providers))
+	}
 	return viewJSON(access, http.StatusOK, aiProviderListResponse{Providers: providers})
 }
 
