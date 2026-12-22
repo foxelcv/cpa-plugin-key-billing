@@ -1,34 +1,25 @@
-const authDrawer = { account: false, file: null, history: null, error: "", window: 0, request: 0 };
-
-function showAuthEstimates(account) {
-  if (!account) return true;
-  return resources.account.profile.value?.show_auth_estimates === true;
-}
+const authDrawer = { file: null, history: null, error: "", window: 0, request: 0 };
 
 const AUTH_RESET_PROVIDERS = ["codex", "claude"];
 const QUOTA_PERIOD_ENDS = { scheduled: ["plain", "ui.quota_period_scheduled"], early_reset: ["warn", "ui.quota_period_early_reset"] };
 
-function openAuthDrawer(file, account) {
+function openAuthDrawer(file) {
   closeHoverTooltip();
-  Object.assign(authDrawer, { account, file, history: null, error: "", window: 0 });
+  Object.assign(authDrawer, { file, history: null, error: "", window: 0 });
   renderAuthDrawerFile();
   renderAuthDrawerHistory();
   $("auth-drawer").showModal();
   guard(loadAuthDrawerHistory);
   // Manual resets are only known after a quota query.
-  if (
-    AUTH_RESET_PROVIDERS.includes(file.category) && canRefreshAuthQuota(file) && !file.quota?.fetched_at &&
-    !authUI(account).owner.authQuotaBatch
-  )
-    guard(() => refreshAuthQuota(file, account));
+  if (AUTH_RESET_PROVIDERS.includes(file.category) && canRefreshAuthQuota(file) && !file.quota?.fetched_at && !adminUIState.authQuotaBatch)
+    guard(() => refreshAuthQuota(file, false));
 }
 
 async function loadAuthDrawerHistory() {
-  const { account, file } = authDrawer;
+  const { file } = authDrawer;
   const request = ++authDrawer.request;
   try {
-    const path = "/auth-files/history?auth_index=" + encodeURIComponent(file.auth_index);
-    const history = account ? await accountAPI(path) : await plugin("GET", path);
+    const history = await plugin("GET", "/auth-files/history?auth_index=" + encodeURIComponent(file.auth_index));
     if (request === authDrawer.request) Object.assign(authDrawer, { history, error: "" });
   } catch (error) {
     if (error instanceof AuthError || error instanceof StaleRequestError) throw error;
@@ -37,8 +28,7 @@ async function loadAuthDrawerHistory() {
 }
 
 function renderAuthDrawerFile() {
-  const ui = authUI(authDrawer.account);
-  const file = (ui.files.value || []).find((item) => item.auth_index === authDrawer.file.auth_index) || authDrawer.file;
+  const file = (authFilesQueries.admin.value || []).find((item) => item.auth_index === authDrawer.file.auth_index) || authDrawer.file;
   authDrawer.file = file;
   $("auth-drawer-identity").replaceChildren(
     authProviderIcon(file.category),
@@ -55,20 +45,19 @@ function renderAuthDrawerFile() {
       authFileMeta(file)
     )
   );
-  renderAuthDrawerResets(file, authDrawer.account);
+  renderAuthDrawerResets(file);
 }
 
-function renderAuthDrawerResets(file, account) {
+function renderAuthDrawerResets(file) {
   $("auth-drawer-reset-section").classList.toggle("hidden", !AUTH_RESET_PROVIDERS.includes(file.category));
-  const owner = authUI(account).owner;
+  const owner = adminUIState;
   const queried = file.quota?.fetched_at ? file.quota : null;
   const error = owner.authQuotaErrors.get(file.auth_index);
   const count = authQuotaResets(queried).count;
   setText($("auth-drawer-reset-count"), count != null ? int(count) : "");
   const reset = $("auth-drawer-reset");
-  reset.classList.toggle("hidden", account && resources.account.profile.value?.can_reset_auth_quota !== true);
-  reset.disabled = !canResetAuthQuota(file, account);
-  reset.onclick = () => guard(() => resetAuthQuota(file, account));
+  reset.disabled = !canResetAuthQuota(file, false);
+  reset.onclick = () => guard(() => resetAuthQuota(file, false));
   const status = (text) => el("div", { class: "muted small", text });
   const content = owner.authQuotaLoading.has(file.auth_index)
     ? status(m("ui.updating_quotas"))
@@ -95,16 +84,7 @@ function renderAuthDrawerHistory() {
     $("auth-drawer-periods").replaceChildren();
     return;
   }
-  const notes = [renderAuthDrawerUsage(history.usage)];
-  if (authDrawer.account) {
-    const mode = resources.account.profile.value?.visitor_history || "since_created";
-    const noteKey =
-      mode === "full"
-        ? "ui.auth_file_usage_full_note"
-        : mode === "key_scoped" ? "ui.auth_file_usage_scope" : "ui.auth_file_usage_since_created_note";
-    notes.push(el("p", { class: "muted small table-footnote", text: m(noteKey) }));
-  }
-  $("auth-drawer-usage").replaceChildren(...notes);
+  $("auth-drawer-usage").replaceChildren(renderAuthDrawerUsage(history.usage));
   renderAuthDrawerModels();
   if (authDrawer.window >= history.windows.length) authDrawer.window = 0;
   switcher.replaceChildren(
@@ -148,12 +128,12 @@ function renderAuthDrawerUsage(usage) {
 }
 
 function renderAuthDrawerModels() {
-  const { history, account, file } = authDrawer;
+  const { history, file } = authDrawer;
   if (!(history.usage.requests > 0)) {
     $("auth-drawer-models").replaceChildren();
     return;
   }
-  const state = modelUsage(account, { auth_index: file.auth_index, from: history.from, to: history.to });
+  const state = modelUsage(false, { auth_index: file.auth_index, from: history.from, to: history.to });
   if (!state.models && !state.error) state.task.then(() => { if (authDrawer.history === history) renderAuthDrawerModels(); });
   $("auth-drawer-models").replaceChildren(
     state.models
@@ -163,17 +143,16 @@ function renderAuthDrawerModels() {
 }
 
 function renderAuthDrawerPeriods() {
-  const { history, window: selected, account, file } = authDrawer;
+  const { history, window: selected, file } = authDrawer;
   const window = history.windows[selected];
   $("auth-drawer-periods").replaceChildren(
     window
-      ? el("div", { class: "quota-period-list" }, window.periods.map((period) => renderQuotaPeriod(period, file.category, account)))
+      ? el("div", { class: "quota-period-list" }, window.periods.map((period) => renderQuotaPeriod(period, file.category)))
       : el("div", { class: "muted small", text: m("ui.no_quota_windows_reported") })
   );
 }
 
-// Estimates need the usage of every request, which API key views do not have.
-function renderQuotaPeriod(period, category, account) {
+function renderQuotaPeriod(period, category) {
   const remaining = Math.max(0, 100 - period.used_percent);
   const end = period.end || period.reset_at;
   const [tone, reason] = QUOTA_PERIOD_ENDS[period.end_reason] || ["ok", "ui.quota_period_running"];
@@ -197,10 +176,9 @@ function renderQuotaPeriod(period, category, account) {
       usage(
         m("ui.quota_used"),
         renderQuotaMetrics(period.usage),
-        period.usage.tokens > 0 ? modelUsageTooltip(account, period.usage_query) : null
+        period.usage.tokens > 0 ? modelUsageTooltip(false, period.usage_query) : null
       ),
-      showAuthEstimates(account) &&
-        usage(m("ui.quota_projected"), renderQuotaMetrics(period.usage, quotaEstimateScale(period.used_percent, period.usage))),
+      usage(m("ui.quota_projected"), renderQuotaMetrics(period.usage, quotaEstimateScale(period.used_percent, period.usage))),
       period.plans?.length > 0 &&
         el("span", { class: "quota-period-plans" }, period.plans.flatMap((plan, index) => [index > 0 && "→", authPlanTag(category, plan)]))
     )

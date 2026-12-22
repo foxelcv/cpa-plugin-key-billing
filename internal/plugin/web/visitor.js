@@ -209,16 +209,6 @@ function quotaForecastTag(window) {
   return exhausts ? visitorTag("warn", m("visitor.exhausts_in_value", { v0: visitorDuration(exhausts) }), "triangle-alert") : null;
 }
 
-// Only key_scoped counts this key alone; the other modes add every key that used the account.
-function accountUsageLabel() {
-  const { visitor_history: mode, created_at: createdAt } = resources.account.profile.value || {};
-  if (mode === "key_scoped") return m("visitor.this_key_30_days");
-  const created = Date.parse(createdAt);
-  if (mode !== "full" && created > Date.now() - 30 * VISITOR_DAY_MS)
-    return m("visitor.all_keys_since_value", { v0: compactResetDate(new Date(created)).slice(0, 5) });
-  return m("visitor.all_keys_30_days");
-}
-
 function visitorAccounts() {
   return (authFilesQueries.account.value || []).map((file) => {
     const windows = accountQuotaWindows(file);
@@ -235,7 +225,7 @@ function visitorAccounts() {
       lowest,
       state: file.disabled
         ? "disabled"
-        : file.unavailable ? "unavailable" : exhausted ? "exhausted" : lowest != null && lowest < 20 ? "low" : "ready"
+        : file.unavailable ? "unavailable" : exhausted ? "exhausted" : lowest != null && quotaLevel(lowest) === "low" ? "low" : "ready"
     };
   });
 }
@@ -246,7 +236,7 @@ const VISITOR_ACCOUNT_TAGS = {
   exhausted: () => visitorTag("bad", m("ui.quota_exhausted"))
 };
 
-function visitorAccountName(file) { return el("b", { class: "visitor-name mask-blur", text: file.note || file.title }); }
+function visitorAccountName(file) { return el("b", { class: "visitor-name mask-blur", text: file.title }); }
 
 function visitorAccountMeta(file) { return [PROVIDER_LABELS[file.category] || file.category, file.quota?.plan].filter(Boolean).join(" "); }
 
@@ -256,7 +246,7 @@ function accountForCredential(credential) {
   const matches = visitorAccounts().filter(
     ({ file }) =>
       file.category === provider &&
-      [file.title, file.note, file.name, String(file.name || "").replace(/\.json$/, "")].some(
+      [file.title, file.name, String(file.name || "").replace(/\.json$/, "")].some(
         (value) => value && String(displayLabel(value)).toLocaleLowerCase() === name
       )
   );
@@ -265,7 +255,7 @@ function accountForCredential(credential) {
 
 function credentialForAccount(file) {
   const rows = analysisQueries.account.value?.usage_distribution.credentials || [];
-  const matches = rows.filter((row) => row.filter && accountForCredential(row.label || row.key)?.auth_index === file.auth_index);
+  const matches = rows.filter((row) => row.filter && accountForCredential(row.label || row.key)?.account_id === file.account_id);
   return matches.length === 1 ? matches[0].filter : "";
 }
 
