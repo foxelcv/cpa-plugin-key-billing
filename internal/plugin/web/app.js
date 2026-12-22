@@ -150,6 +150,8 @@ function showSession() {
   $("gate").classList.add("hidden");
   $("app").classList.remove("hidden", "untracked");
   const route = pageRoute();
+  if (currentRole === "account" && initialRoute.failed) setVisitorFilter(VISITOR_RECORD_FILTERS.result, "true");
+  initialRoute.failed = false;
   setTab(route.role === currentRole ? route.tab : "");
 }
 
@@ -180,8 +182,10 @@ function resetRoleData(role) {
   setPrivacyMask(false);
   destroyAnalysisCharts(account);
   speedModels[role] = "";
-  if (account) accountUIState = emptyAuthQuotaState();
-  else {
+  if (account) {
+    accountUIState = emptyAuthQuotaState();
+    resetVisitorData();
+  } else {
     $("route-picker").close();
     adminUIState = emptyAdminUIState();
     expandedPluginLogIDs.clear();

@@ -161,9 +161,9 @@ async function readCPAAuthSubscriptions() {
 function readAuthFiles(account, reload = false) {
   const role = account ? "account" : "admin";
   return authFilesQueries[role].read(
-    JSON.stringify(sharedTimeRanges[role]),
+    account ? VISITOR_USAGE_MODE : JSON.stringify(sharedTimeRanges[role]),
     async () => {
-      const range = selectedRange(account);
+      const range = account ? recentTimeRange(VISITOR_USAGE_MODE) : selectedRange(false);
       const path = "/auth-files?" + new URLSearchParams(range);
       const [result, subscriptions] = await Promise.all([
         account ? accountAPI(path) : plugin("GET", path),
@@ -199,6 +199,7 @@ function receiveAuthQuota(account, index, quota) {
 }
 
 function filteredAuthFiles(account) {
+  if (account) return (authFilesQueries.account.value || []).filter((file) => !file.disabled);
   const status = filterValue(account, AUTH_FILE_FILTERS.status);
   const category = filterValue(account, AUTH_FILE_FILTERS.category);
   const term = filterValue(account, AUTH_FILE_FILTERS.search).trim().toLocaleLowerCase();
@@ -213,6 +214,7 @@ function filteredAuthFiles(account) {
 }
 
 function renderAuthFiles(account) {
+  if (account) return renderVisitorAuthFiles();
   if ($("auth-drawer").open && authDrawer.account === account) renderAuthDrawerFile();
   const body = $("auth-files-body");
   if (renderDataPending(body, [authUI(account).files])) return;
@@ -475,7 +477,9 @@ async function refreshFilteredAuthQuotas(account) {
         await loadAuthQuota(files[next++], account);
         batch.done++;
         if (generation === authQuotaGeneration[role])
-          updateCredentialBatchProgress("auth-files-body", m("ui.updating_value_value", { v0: batch.done, v1: batch.total }));
+          (account ? updateVisitorBatchProgress : updateCredentialBatchProgress.bind(null, "auth-files-body"))(
+            m("ui.updating_value_value", { v0: batch.done, v1: batch.total })
+          );
       }
     };
     await settleLoads(Array.from({ length: Math.min(AUTH_QUOTA_BATCH_CONCURRENCY, files.length) }, worker));

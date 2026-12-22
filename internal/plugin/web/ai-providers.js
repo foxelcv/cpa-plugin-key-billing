@@ -42,7 +42,7 @@ function renderAISelectionActions(providers) {
 
 async function fetchAIProviders(account) {
   const targets = account ? null : await queueAdminData("configuration", syncConfiguredProviders);
-  const range = selectedRange(account);
+  const range = account ? recentTimeRange(VISITOR_USAGE_MODE) : selectedRange(false);
   const path = "/ai-providers?" + new URLSearchParams(range);
   const result = account ? await accountAPI(path) : await plugin("GET", path);
   return result.providers.map((provider) => {
@@ -57,7 +57,8 @@ async function fetchAIProviders(account) {
 
 function readAIProviders(account, reload = false) {
   const role = account ? "account" : "admin";
-  return aiProvidersQueries[role].read(JSON.stringify(sharedTimeRanges[role]), () => fetchAIProviders(account), reload);
+  const key = account ? VISITOR_USAGE_MODE : JSON.stringify(sharedTimeRanges[role]);
+  return aiProvidersQueries[role].read(key, () => fetchAIProviders(account), reload);
 }
 
 function filteredAIProviders(account) {

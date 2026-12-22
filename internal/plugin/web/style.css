@@ -567,6 +567,7 @@ tbody tr:hover { background: var(--bg-hover); }
 :root[data-cpamp-plugin-host="true"]
   button:not(
     .link,
+    .visitor-tile,
     .icon-action,
     .credential-column-action,
     .routing-section-toggle,
@@ -583,6 +584,7 @@ tbody tr:hover { background: var(--bg-hover); }
 :root[data-cpamp-plugin-host="true"]
   button:not(
     .link,
+    .visitor-tile,
     .credential-power,
     .credential-column-action,
     .routing-section-toggle,
@@ -641,9 +643,7 @@ tbody tr:hover { background: var(--bg-hover); }
 .bar-fill.medium { background: var(--quota-medium-color); }
 .bar-fill.low { background: var(--quota-low-color); }
 @media (prefers-reduced-motion: reduce) {
-  body, button, input, ui-select, textarea, .bar-fill, .account-model-card, .lucide-chevron-icon, .menu-chevron, ui-select::part(chevron) {
-    transition: none;
-  }
+  body, button, input, ui-select, textarea, .bar-fill, .lucide-chevron-icon, .menu-chevron, ui-select::part(chevron) { transition: none; }
 }
 .concurrency-editor { display: flex; align-items: center; gap: 7px; min-width: 172px; }
 .concurrency-editor ui-select { width: 96px; min-width: 96px; }
@@ -836,11 +836,6 @@ button.icon-action:hover:not(:disabled) { background: var(--hover-fill); color: 
 .labeled-icon-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; }
 .labeled-icon-button .lucide-icon { width: 15px; height: 15px; color: var(--text-tertiary); }
 .labeled-icon-button.danger .lucide-icon { color: inherit; }
-.account-subscription-stats { margin-bottom: 16px; }
-.account-plan { display: grid; align-content: start; gap: 10px; margin: 0; }
-.account-plan-value { font-size: 24px; }
-.account-plan-expiry { margin-bottom: 6px; color: var(--text-secondary); }
-.account-plan-expiry.bad { color: var(--error-color); }
 .quota-windows { display: grid; gap: 6px; min-width: 0; }
 .quota-window { display: flex; flex-direction: column; min-width: 0; gap: 5px; }
 .quota-title { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; flex-wrap: wrap; }
@@ -902,7 +897,6 @@ button.icon-action:hover:not(:disabled) { background: var(--hover-fill); color: 
   .plan-window input { padding-left: 8px; padding-right: 6px; font-size: 12px; }
   .plan-window .field { font-size: 12px; }
 }
-.account-models { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; align-items: stretch; }
 .account-access-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
 .account-access-scope-label { margin-bottom: 8px; color: var(--text-tertiary); font-size: 11px; font-weight: 600; }
 .account-access-chips { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; }
@@ -915,71 +909,6 @@ details[open] > .details-summary .lucide-chevron-icon, .routing-section-toggle[a
   transform: rotate(90deg);
 }
 .account-access-warnings { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-.account-model-card {
-  display: grid;
-  align-content: start;
-  gap: 10px;
-  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
-}
-@media (hover: hover) {
-  .account-model-card:hover {
-    transform: translateY(-2px);
-    border-color: var(--border-hover);
-    background: color-mix(in srgb, var(--inset-bg) 92%, var(--primary-color));
-    box-shadow: 0 7px 18px color-mix(in srgb, var(--text-primary) 10%, transparent);
-  }
-}
-.account-model-name {
-  display: block;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-primary);
-  font-size: 14px;
-  line-height: 1.35;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.account-model-price-list { display: grid; gap: 6px; }
-.account-model-price-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) max-content max-content;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  min-height: 34px;
-  padding: 6px 12px;
-  border-radius: calc(var(--radius-md) - 2px);
-  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
-  font-size: 12px;
-}
-.account-model-price-row:not(.tiered) { grid-template-columns: minmax(0, 1fr) max-content; }
-.account-model-price-label { color: var(--text-tertiary); white-space: nowrap; }
-.account-model-base-price, .account-model-long-price strong {
-  color: var(--text-primary);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.account-model-base-price { justify-self: end; text-align: right; }
-.account-model-long-price {
-  display: grid;
-  grid-template-columns: auto auto;
-  align-items: baseline;
-  gap: 6px;
-  min-width: 0;
-  padding-left: 8px;
-  border-left: 1px solid var(--border-color);
-}
-.account-model-long-price strong { justify-self: end; min-width: 5ch; text-align: right; }
-.account-model-threshold {
-  justify-self: end;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--primary-color) 10%, transparent);
-  color: var(--primary-active);
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
-}
 .account-empty { padding: 40px 20px; text-align: center; }
 .empty { padding: 26px; text-align: center; color: var(--text-tertiary); }
 .section-loading { min-height: 400px; }
@@ -1420,7 +1349,6 @@ dialog.drawer[open] { display: flex; flex-direction: column; }
   .route-form-toolbar > .row { grid-column: 1 / -1; justify-content: flex-start; padding-bottom: 0; }
   .route-picker { width: calc(100vw - 32px); }
 }
-.account-plan h2 { margin: 0; }
 .event-list-card {
   height: calc(100svh - var(--event-list-top, var(--page-gap)) - var(--page-gap));
   min-height: 0;
@@ -1652,10 +1580,15 @@ button.column-setting-handle { align-self: stretch; width: 32px; cursor: grab; t
 @media (max-width: 768px) {
   :root { --page-gap: 12px; }
   .wrap { padding: 14px 12px 0; }
-  .account-subscription-stats { grid-template-columns: 1fr; }
   :root:not([data-cpamp-plugin-host="true"]) .wrap { padding: calc(90px + env(safe-area-inset-top)) 16px 0; }
   :root:not([data-cpamp-plugin-host="true"]) body::before { height: 114px; }
-  .toolbar .time-range-popover { position: fixed; z-index: 1301; inset: auto; width: min(400px, calc(100vw - 24px)); animation: none; }
+  .time-range-control .time-range-popover {
+    position: fixed;
+    z-index: 1301;
+    inset: auto;
+    width: min(400px, calc(100vw - 24px));
+    animation: none;
+  }
   html:has(.time-range-popover:not(.hidden)), body:has(.time-range-popover:not(.hidden)) { overflow: hidden; }
   .time-range-backdrop:not(.hidden) { display: block; position: fixed; z-index: 1300; inset: 0; background: #0006; }
   .request-failure .event-entry-head { grid-template-columns: minmax(0, 1fr); grid-template-areas: "time" "tags" "meta"; gap: 5px 10px; }

@@ -1,6 +1,9 @@
 const TAB_LABELS = {
+  overview: m("visitor.overview"),
+  usage: m("visitor.usage"),
+  records: m("visitor.records"),
+  models: m("visitor.models"),
   keys: "API Key",
-  subscription: m("ui.subscription"),
   analysis: m("ui.analysis"),
   "request-events": m("ui.request_events"),
   errors: m("ui.error_events"),
@@ -36,7 +39,13 @@ function renderPageTabs() {
   const tabs = ROLE_TABS[currentRole];
   $("page-tabs").replaceChildren(
     ...tabs.map((tab) =>
-      el("button", { type: "button", "data-tab": tab, onclick: () => openTab(tab) }, TAB_LABELS[tab], el("span", { class: "count-badge" }))
+      el(
+        "button",
+        { type: "button", "data-tab": tab, onclick: () => openTab(tab) },
+        currentRole === "account" && actionIcon(VISITOR_TAB_ICONS[tab]),
+        TAB_LABELS[tab],
+        el("span", { class: "count-badge" })
+      )
     )
   );
   setTextAttribute($("toolbar"), "aria-label", currentRole === "account" ? m("ui.api_key_views") : m("ui.management_views"));
@@ -52,8 +61,15 @@ function setTab(tab) {
   writePageRoute(currentRole, selected);
   for (const view of document.querySelectorAll(".page-view")) view.classList.toggle("hidden", view.id !== "tab-" + selected);
   if (!currentPage().timeRange) closeSharedTimePopover();
+  placeTimeRange(document.querySelector("#tab-" + selected + " [data-range-slot]"));
   renderToolbar();
   return true;
+}
+
+// Visitor pages show the range beside what it applies to; the others keep it in the toolbar.
+function placeTimeRange(slot) {
+  const range = $("time-range");
+  if (slot) slot.append(range); else if (!range.closest(".toolbar-tools")) document.querySelector(".toolbar-tools").prepend(range);
 }
 
 function openTab(tab) {
@@ -76,7 +92,7 @@ function renderToolbar() {
   const menu = $("page-tab-menu");
   setText(menu.querySelector(".page-tab-menu-label"), TAB_LABELS[currentTab]);
   setText(menu.querySelector(".count-badge"), countText);
-  renderFilterBar($("page-filters"), account, page.filters, refilterPage);
+  renderFilterBar($("page-filters"), account, account ? [] : page.filters, refilterPage);
   $("time-range").classList.toggle("hidden", !page.timeRange);
   $("page-menu").classList.toggle("hidden", !pageMenuItems().length);
   updateRefreshControls();
@@ -168,6 +184,7 @@ function pageMenuItems() {
   const actions = column?.getClientRects().length ? [] : page.actions?.() || [];
   const items = actions.map((item) => ({ ...item, group: "page" }));
   if (page.currency) items.push(currencyMenuItem());
+  if (currentRole === "account") items.push(...visitorShellItems());
   return items;
 }
 
@@ -203,7 +220,7 @@ function updateToolbarLayout() {
   if (!toolbar.getClientRects().length) return;
   const tabs = $("page-tabs");
   const menu = $("page-tab-menu");
-  const compact = tabs.scrollWidth > toolbar.querySelector(".toolbar-main").clientWidth + 1;
+  const compact = currentRole === "admin" && tabs.scrollWidth > toolbar.querySelector(".toolbar-main").clientWidth + 1;
   const focusedTab = tabs.contains(document.activeElement);
   const focusedMenu = document.activeElement === menu;
   toolbar.classList.toggle("compact", compact);

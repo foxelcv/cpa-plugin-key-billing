@@ -12,7 +12,7 @@ function createPages(role) {
   const section = (names, render) => ({ sources: names.map((name) => data[name]), render, displayed: null });
   const keyedSection = (names, render) => section(account ? names : [...names, "keyDirectory"], render);
   const keyFilter = account ? [] : [API_KEY_FILTER];
-  const result = {
+  let result = {
     analysis: {
       timeRange: true,
       currency: true,
@@ -67,15 +67,8 @@ function createPages(role) {
       sections: [section(["authFiles"], () => renderAuthFiles(account))]
     }
   };
-  if (account) {
-    result.subscription = {
-      sections: [
-        section(["subscription"], renderAccountSubscription),
-        section(["models", "catalog", "profile"], renderAccountModels),
-        section(["routing"], renderAccountRouting)
-      ]
-    };
-  } else {
+  if (account) result = visitorPages();
+  else {
     result.keys = {
       editors: ["route"],
       filters: Object.values(KEY_FILTERS),
@@ -97,7 +90,7 @@ function createPages(role) {
   }
   for (const page of Object.values(result)) {
     page.filters ||= [];
-    if (page.list) {
+    if (!page.load && page.list) {
       page.queries = [page.list.query];
       page.load = page.list.load;
       page.renderStatus = () => { if (page.list.data) page.list.renderStatus(); };
@@ -116,7 +109,6 @@ function createPages(role) {
     if (account) page.sources.unshift(data.profile);
     page.task = null;
   }
-  if (account) result["auth-files"].sections[0].sources.push(data.profile);
   return result;
 }
 const pages = { admin: createPages("admin"), account: createPages("account") };

@@ -15,9 +15,12 @@ const ERROR_EVENT_FILTERS = {
   }
 };
 
-function errorEventQuery(account) { return { ...apiKeyQuery(account), ...filterQuery(account, ERROR_EVENT_FILTERS) }; }
+function errorEventQuery(account) {
+  return account ? visitorRecordQuery("errors") : { ...apiKeyQuery(false), ...filterQuery(false, ERROR_EVENT_FILTERS) };
+}
 
 function renderErrors(account) {
+  if (account) return renderVisitorRecords();
   const list = pagedList("errors", account);
   if (list.renderEmpty()) return;
   list.renderItems(list.data.entries, {

@@ -3,60 +3,11 @@ function renderAccountProfile() {
   const tracked = profile?.tracked === true;
   $("account-untracked").classList.toggle("hidden", !profile || tracked);
   $("app").classList.toggle("untracked", !tracked);
-  if (tracked) $("account-identity").replaceChildren(displayText(apiKeyIdentity(profile.identity || {}).text));
-  else closeSharedTimePopover();
+  if (tracked) {
+    const { primary, secondary } = apiKeyIdentity(profile.identity || {});
+    $("account-identity").replaceChildren(el("b", {}, displayText(primary)), secondary ? el("span", {}, secondary) : "");
+  } else closeSharedTimePopover();
   return tracked;
-}
-
-function renderAccountSubscription() {
-  const data = resources.account.subscription;
-  const subscription = data.value?.subscription || {};
-  const concurrency = data.value?.concurrency || {};
-  setText(
-    $("account-concurrency"),
-    !data.value ? "—" : int(concurrency.current) + " / " + (Number(concurrency.limit || 0) > 0 ? int(concurrency.limit) : "∞")
-  );
-  setText(
-    $("account-plan-name"),
-    !data.value
-      ? m("ui.subscription_quota")
-      : displayLabel(subscription.name || (subscription.unlimited ? m("ui.no_subscription_plan") : m("ui.subscription_quota")))
-  );
-  $("account-plan-status").className = "tag " + (subscription.blocked ? "bad" : "plain");
-  setText(
-    $("account-plan-status"),
-    !data.value
-      ? ""
-      : subscription.expired
-        ? m("ui.plan_expired")
-        : subscription.unlimited ? m("ui.unlimited") : subscription.blocked ? m("ui.quota_exhausted") : m("ui.active")
-  );
-  const target = $("account-windows");
-  if (renderDataPending(target, [data], m("ui.loading_subscription_status"))) return;
-  const expiry = planExpiryText(subscription);
-  target.replaceChildren(
-    expiry ? el("div", { class: "account-plan-expiry small" + (subscription.expired ? " bad" : ""), text: expiry }) : "",
-    renderQuotaWindows(subscription, true)
-  );
-}
-
-// /v1/models already applies the key's routing rules.
-function renderAccountModels() {
-  const data = resources.account;
-  const target = $("account-models");
-  if (renderDataPending(target, [data.models, data.catalog], m("ui.loading_model_prices"))) return;
-  renderCollection(target, data.models.value, {
-    attrs: { class: "display-contents" },
-    empty: m("ui.no_model_prices"),
-    render: renderAccountModel
-  });
-}
-
-function renderAccountRouting() {
-  const data = resources.account.routing;
-  const target = $("account-access");
-  if (renderDataPending(target, [data], m("ui.loading_routing_permissions"))) return;
-  target.replaceChildren(renderAccountAccess(data.value));
 }
 
 function renderAccountAccess(access) {
@@ -124,55 +75,4 @@ function renderAccountAccess(access) {
       )
     );
   return el("div", { class: "display-contents" }, nodes);
-}
-
-function renderAccountModel(model) {
-  const candidate = resources.account.catalog.value.prices.find((price) => price.model_id.toLowerCase() === model.toLowerCase());
-  const price = candidate?.source === "none" ? null : candidate;
-  const fields = [[m("ui.input"), "input_per_1m"], [m("ui.output"), "output_per_1m"]];
-  const longContext = price?.long_context;
-  for (const [label, field] of [[m("ui.cache_read"), "cache_read_per_1m"], [m("ui.cache_write"), "cache_write_per_1m"]]) {
-    if (price?.[field] != null || longContext?.[field] != null || price?.[IMAGE_RATE_FIELDS[field]] != null) fields.push([label, field]);
-  }
-  const threshold = longContext ? ">" + tokenThreshold(longContext.threshold_input_tokens) : "";
-  const priceRows = price
-    ? fields.map(([label, field]) => ({
-        label,
-        field,
-        base: price[field] == null ? null : Number(price[field]),
-        long: longContext?.[field] == null ? null : Number(longContext[field])
-      }))
-    : [];
-  const priceRow = (item) =>
-    el(
-      "div",
-      { class: "account-model-price-row" + (longContext ? " tiered" : "") },
-      el("span", { class: "account-model-price-label" }, item.label),
-      el("strong", { class: "mono account-model-base-price" }, priceRateValue(price, item.field, item.base)),
-      longContext
-        ? el(
-            "span",
-            { class: "account-model-long-price" },
-            item.long != null
-              ? [
-                  el("span", { class: "account-model-threshold" }, threshold),
-                  el("strong", { class: "mono" }, priceRateValue(price, item.field, item.long))
-                ]
-              : el("span", { class: "muted" }, "—")
-          )
-        : null
-    );
-  return el(
-    "div",
-    { class: "inset-card account-model-card" },
-    el("b", { class: "mono account-model-name", "data-tip": model, "data-tip-overflow": "" }, model),
-    price
-      ? el("div", { class: "account-model-price-list" }, priceRows.map(priceRow))
-      : el("span", {
-          class: "muted small",
-          text: resources.account.profile.value.can_use_unpriced_models
-            ? m("ui.no_price_configured_not_billed")
-            : m("ui.no_price_configured_currently_unavailable")
-        })
-  );
 }

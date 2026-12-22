@@ -143,7 +143,9 @@ const REQUEST_EVENT_COLUMNS = [
   }
 ];
 
-function requestEventQuery(account) { return { ...apiKeyQuery(account), ...filterQuery(account, REQUEST_EVENT_FILTERS) }; }
+function requestEventQuery(account) {
+  return account ? visitorRecordQuery("events") : { ...apiKeyQuery(false), ...filterQuery(false, REQUEST_EVENT_FILTERS) };
+}
 
 function requestEventActions(account) {
   return [
@@ -153,9 +155,9 @@ function requestEventActions(account) {
   ];
 }
 
-function requestEventColumnLayout(account, preference = viewPreference(account ? "account" : "admin", REQUEST_EVENT_COLUMN_LAYOUT, {})) {
+function requestEventColumnLayout(account, preference = requestEventColumnPreference(account)) {
   const { order = [], hidden = [] } = preference;
-  const columns = REQUEST_EVENT_COLUMNS.filter((column) => !account || !column.admin);
+  const columns = account ? VISITOR_EVENT_COLUMNS : REQUEST_EVENT_COLUMNS;
   const ordered = [...new Set(order)].map((id) => columns.find((column) => column.id === id)).filter(Boolean);
   for (const [index, column] of columns.entries()) {
     if (ordered.includes(column)) continue;
@@ -168,8 +170,13 @@ function requestEventColumnLayout(account, preference = viewPreference(account ?
   }));
 }
 
+function requestEventColumnPreference(account) {
+  return account ? viewPreference("account", VISITOR_EVENT_COLUMN_LAYOUT, {}) : viewPreference("admin", REQUEST_EVENT_COLUMN_LAYOUT, {});
+}
+
 function renderRequestEvents(account = false) {
   closeHoverTooltip();
+  if (account) return renderVisitorRecords();
   const list = pagedList("events", account);
   if (list.renderEmpty()) return;
   const entries = list.data.entries;
@@ -330,7 +337,7 @@ function cacheWriteTTL(cost) {
   return el("div", { class: "muted small" }, text);
 }
 
-function renderCostTooltip(cost, hasCacheWrite) {
+function costRows(cost, hasCacheWrite) {
   const rows = [];
   const buckets = [
     { name: "uncached_input", tokens: "uncached_input_tokens", rate: "input", image: "image_input" },
@@ -363,6 +370,11 @@ function renderCostTooltip(cost, hasCacheWrite) {
     if (textTokens) rows.push([[modalityIcon(false), " ", label], textTokens, unitPrice, amount - cost[image]]);
     if (imageTokens) rows.push([[modalityIcon(true), " ", label], imageTokens, cost["applied_" + image + "_per_1m"], cost[image]]);
   }
+  return rows;
+}
+
+function renderCostTooltip(cost, hasCacheWrite) {
+  const rows = costRows(cost, hasCacheWrite);
   return [
     el("div", { class: "cost-tooltip-title", text: m("ui.cost_breakdown") }),
     ...(cost.tiered ? [el("div", { class: "cost-tooltip-summary" }, el("span", {}, m("ui.tier")), el("b", {}, costTierText(cost)))] : []),
@@ -426,7 +438,7 @@ function openRequestEventColumns(account) {
     $("request-event-columns-save").onclick = () =>
       submitEditor("request-event-columns-dialog", () => {
         const rows = [...$("request-event-columns-list").children];
-        saveViewPreference(account ? "account" : "admin", REQUEST_EVENT_COLUMN_LAYOUT, {
+        saveViewPreference(account ? "account" : "admin", account ? VISITOR_EVENT_COLUMN_LAYOUT : REQUEST_EVENT_COLUMN_LAYOUT, {
           order: rows.map((row) => row.dataset.column),
           hidden: rows.filter((row) => !row.querySelector("input").checked).map((row) => row.dataset.column)
         });
