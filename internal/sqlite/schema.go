@@ -94,6 +94,7 @@ CREATE TABLE api_keys (
 	created_at            INTEGER NOT NULL DEFAULT 0,
 	visitor_history       TEXT    NOT NULL DEFAULT 'since_created',
 	disabled              INTEGER NOT NULL DEFAULT 0,
+	synced                INTEGER NOT NULL DEFAULT 0,
 	guard_tier            TEXT    NOT NULL DEFAULT '',
 	guard_profile         TEXT    NOT NULL DEFAULT '',
 	guard_synced          TEXT    NOT NULL DEFAULT '',

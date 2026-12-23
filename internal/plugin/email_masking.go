@@ -70,6 +70,8 @@ func maskAPIKeyPayload(payload any) (any, bool) {
 		return value, true
 	case visitorEventList:
 		for i := range value.Entries {
+			value.Entries[i].UserAgent = maskEmails(value.Entries[i].UserAgent)
+			value.Entries[i].XForwardedFor = maskEmails(value.Entries[i].XForwardedFor)
 			value.Entries[i].Credential = maskEmails(value.Entries[i].Credential)
 			value.Entries[i].ErrorBody = maskEmails(value.Entries[i].ErrorBody)
 			value.Entries[i].Provider = maskEmails(value.Entries[i].Provider)

@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -586,26 +588,43 @@ func TestMaskEmailsDefaultsOn(t *testing.T) {
 	}
 }
 
-// Administrators name providers, plans and quota windows freely, so any visitor field may carry an email address.
+// Administrators name providers, plans and quota windows freely and clients choose their headers, so any
+// visitor field may carry an email address.
 func TestVisitorResponsesMaskEmailsInEveryField(t *testing.T) {
 	const email, masked = "nameowner@example.com", "*r@example.com"
 	app, _ := sharedAccountsApp(t, true)
-	own := billing.CallerScope(accountTestKeyA)
+	host := fixtureHost(t)
+	files := strings.TrimSuffix(fixtureAuthFiles, "]") + `,{"id":"auth-mail","auth_index":"index-mail","name":"mail.json","type":"plugin-` + email +
+		`","provider":"plugin-` + email + `","source":"file","path":"/dummy/mail.json","status":"active"}]`
+	app.SetHostCaller(func(method string, payload any) (json.RawMessage, error) {
+		if method == hostAuthList || method == hostAuthGetRuntime {
+			return authFileHost(files)(method, payload)
+		}
+		raw, err := host(method, payload)
+		if method == hostAuthModels {
+			raw = bytes.ReplaceAll(raw, []byte("openai-compatible-relay"), []byte("openai-compatible-"+email))
+			raw = bytes.Replace(raw, []byte(`"credentials":[`), []byte(`"credentials":[{"id":"auth-mail","auth_index":"index-mail","provider":"plugin-`+email+`","models":["gpt-5.5"]},`), 1)
+		}
+		return raw, err
+	})
 	name, windows := "Plan "+email, []billing.QuotaWindow{{Name: "Window " + email, Amount: 5, PeriodSeconds: 86400}}
 	if _, err := app.store.UpdatePlanWithBindings(billing.PlanPatch{ID: "plan-dummy", Name: &name, Windows: &windows}, nil); err != nil {
 		t.Fatal(err)
 	}
+	headers := http.Header{"User-Agent": {"client " + email}, "X-Forwarded-For": {"proxy " + email}}
+	intercept := RequestInterceptRequest{RequestID: "mail-request", TraceID: "mail-trace", SourceFormat: "openai", Model: "gpt-5.5", RequestedModel: "gpt-5.5",
+		Headers: headers, Metadata: map[string]any{MetadataCallerScope: billing.CallerScope(accountTestKeyA), MetadataRequestPath: "/v1/responses"}}
+	if _, err := app.HandleMethod(MethodRequestInterceptBefore, mustMarshal(t, intercept)); err != nil {
+		t.Fatal(err)
+	}
 	record := UsageRecord{APIKey: accountTestKeyA, Provider: "openai-compatible-" + email, ExecutorType: "Executor " + email, AuthType: "apikey",
-		AuthID: "cfg-email", AuthIndex: "marker-index-email", Source: "dummy-source", Model: "gpt-5.5", Alias: "gpt-5.5",
+		AuthID: "cfg-email", AuthIndex: "marker-index-email", Source: "dummy-source", Model: "gpt-5.5", Alias: "gpt-5.5", TraceID: "mail-trace",
 		RequestedAt: fixtureNow.Add(-time.Hour), Detail: UsageDetail{InputTokens: 1, TotalTokens: 1}}
 	publishUsageRecord(t, app, record)
 	record.Failed, record.Failure, record.Detail = true, UsageFailure{StatusCode: 502, Body: "failed for " + email}, UsageDetail{}
 	publishUsageRecord(t, app, record)
-	if err := app.store.SetKeyRoutes(own, billing.RouteBindings{RouteRule: billing.RouteRule{
-		CredentialProviders: []billing.CredentialProviderSelector{{Source: billing.CredentialSourceAIProviders, Provider: "openai-compatible-" + email}},
-	}}); err != nil {
-		t.Fatal(err)
-	}
+
+	index := regexp.MustCompile(`\[\d+\]`)
 	seen := map[string]bool{}
 	for _, call := range visitorCalls(true) {
 		response := callVisitor(t, app, call.path, accountTestKeyA, call.query, call.headers)
@@ -613,17 +632,29 @@ func TestVisitorResponsesMaskEmailsInEveryField(t *testing.T) {
 		if err := json.Unmarshal(response.Body, &body); err != nil {
 			t.Fatalf("%s: %v", call.path, err)
 		}
-		walkJSON(call.path, body, func(path, name string, value any) {
+		walkJSON(call.path, body, func(path, _ string, value any) {
 			if text, _ := value.(string); strings.Contains(text, email) {
 				t.Errorf("%s = %q shows an email address", path, text)
 			} else if strings.Contains(text, masked) {
-				seen[call.path+" "+name] = true
+				seen[index.ReplaceAllString(path, "")] = true
 			}
 		})
 	}
-	for _, field := range []string{routeEvents + " provider", routeEvents + " executor_type", routeErrors + " provider", routeErrors + " executor_type", routeSubscription + " name"} {
+	for _, field := range []string{
+		routeEvents + ".entries.provider", routeEvents + ".entries.executor_type", routeEvents + ".entries.user_agent", routeEvents + ".entries.x_forwarded_for",
+		routeErrors + ".entries.provider", routeErrors + ".entries.executor_type", routeRouting + ".credentials.provider", routeAuthFiles + ".files.category",
+		routeSubscription + ".subscription.name", routeSubscription + ".subscription.windows.name",
+	} {
 		if !seen[field] {
 			t.Errorf("fixture never reached %s; saw %v", field, slices.Sorted(maps.Keys(seen)))
+		}
+	}
+	for _, path := range []string{routeEvents, routeErrors} {
+		filters := visitorJSON(t, app, path, accountTestKeyA, nil)["filter_options"].(map[string]any)
+		for name, own := range map[string]string{"providers": "openai-compatible-relay", "executors": "OpenAICompatExecutor"} {
+			if options := filters[name].([]any); !slices.Contains(options, any(own)) || slices.ContainsFunc(options, func(option any) bool { return strings.Contains(option.(string), "@") }) {
+				t.Errorf("%s %s = %v", path, name, options)
+			}
 		}
 	}
 }

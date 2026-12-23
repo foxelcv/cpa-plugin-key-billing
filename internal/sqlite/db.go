@@ -17,7 +17,7 @@ import (
 	"cpa-key-billing/internal/billing"
 )
 
-const schemaVersion = 36
+const schemaVersion = 37
 
 type DB struct {
 	db   *sql.DB
@@ -110,7 +110,7 @@ func (d *DB) initSchema(tx *sql.Tx, storedHeaders StoredQuotaHeaders) (migrated 
 		return false, fmt.Errorf("Read billing database %s: %w", d.path, err)
 	}
 	switch version {
-	case 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35:
+	case 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36:
 		if err := migrateSchema(tx, version, storedHeaders); err != nil {
 			return false, err
 		}

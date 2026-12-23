@@ -78,7 +78,10 @@ func migrateSchema(tx *sql.Tx, version int, storedHeaders StoredQuotaHeaders) er
 	if version <= 34 {
 		steps = append(steps, migratePlanExpiry, migrateVisitorHistory, migrateKeyDisabled, migrateKeyGuard)
 	}
-	steps = append(steps, migrateAudioTokenDetails)
+	if version <= 35 {
+		steps = append(steps, migrateAudioTokenDetails)
+	}
+	steps = append(steps, migrateKeySynced)
 	for _, step := range steps {
 		if err := step(tx); err != nil {
 			return err
@@ -945,6 +948,24 @@ func migrateAudioTokenDetails(tx *sql.Tx) error {
 	}
 	if _, err := tx.Exec(`UPDATE reference_prices_metadata SET content_hash = ''`); err != nil {
 		return fmt.Errorf("Add audio token detail pricing: %w", err)
+	}
+	return nil
+}
+
+// Schema 37 records which keys a sync has seen. Earlier versions also dated the deletion of a caller seen only in
+// traffic, so a deleted row counts as synced: refusing requests without a key is the safe reading.
+func migrateKeySynced(tx *sql.Tx) error {
+	var present int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('api_keys') WHERE name = 'synced'`).Scan(&present); err != nil {
+		return fmt.Errorf("Inspect api_keys table: %w", err)
+	}
+	if present == 0 {
+		if _, err := tx.Exec(`ALTER TABLE api_keys ADD COLUMN synced INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("Add api_keys.synced: %w", err)
+		}
+	}
+	if _, err := tx.Exec(`UPDATE api_keys SET synced = 1 WHERE in_config <> 0 OR deleted_at <> 0`); err != nil {
+		return fmt.Errorf("Fill api_keys.synced: %w", err)
 	}
 	return nil
 }

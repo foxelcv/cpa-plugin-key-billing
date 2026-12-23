@@ -3,6 +3,7 @@ package plugin
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"cpa-key-billing/internal/billing"
 )
@@ -58,6 +59,16 @@ func TestInterceptRefusesRequestsWithoutAKeyOnceKeysAreManaged(t *testing.T) {
 	const chat = "/v1/chat/completions"
 	if response := interceptWithoutKey(t, app, chat); response.Terminate {
 		t.Fatalf("keyless install refused: %s", response.ResponseBody)
+	}
+	app.completeRequest(mustMarshal(t, RequestCompletion{RequestID: "keyless"}))
+	// Another access provider's caller appears in usage only; deleting that record says nothing about CPA's keys.
+	publishUsageRecord(t, app, UsageRecord{APIKey: "other-provider-caller", Provider: "codex", Model: "gpt-5.5", Alias: "gpt-5.5",
+		RequestedAt: time.Now(), Detail: UsageDetail{InputTokens: 1, TotalTokens: 1}})
+	if deleted, err := app.store.DeleteKeys([]string{billing.CallerScope("other-provider-caller")}); err != nil || deleted != 1 {
+		t.Fatalf("deleted = %d, err = %v", deleted, err)
+	}
+	if response := interceptWithoutKey(t, app, chat); response.Terminate {
+		t.Fatalf("keyless install refused after deleting a usage-only record: %s", response.ResponseBody)
 	}
 	app.completeRequest(mustMarshal(t, RequestCompletion{RequestID: "keyless"}))
 	sync := func(keys ...string) {
