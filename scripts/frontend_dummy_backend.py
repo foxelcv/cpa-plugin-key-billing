@@ -1741,19 +1741,18 @@ def preview_key(value):
 
 def demo_config_credentials():
     """Stands in for the provider keys that an administrator's page syncs, until one has."""
-    for field, entries in AI_PROVIDER_LISTS.items():
-        kind = field.removesuffix("-api-key")
-        for entry in entries:
-            compatible = field == "openai-compatibility"
-            name = entry["name"] if compatible else AI_PROVIDER_GROUP_NAMES[entry["auth-index"]]
-            for credential in entry.get("api-key-entries") or [entry]:
-                auth_index = credential.get("auth-index", "")
+    for kind, groups in AI_PROVIDER_GROUPS.items():
+        compatible = kind == "openai-compatibility"
+        for group in groups:
+            name = group["name"]
+            for credential in group["keys"] or [group]:
+                auth_index = credential.get("auth_index", "")
+                excluded = credential.get("excluded-models", group.get("excluded-models", []))
                 yield {
-                    "ref": runtime_credential_ref(auth_index), "auth_index": auth_index, "name": name,
-                    "type": field if compatible else kind,
+                    "ref": runtime_credential_ref(auth_index), "auth_index": auth_index, "name": name, "type": kind,
                     "provider": "openai-compatible-" + name if compatible else kind,
                     "key_preview": preview_key(credential.get("api-key", "")),
-                    "disabled": entry.get("disabled", False) or "*" in entry.get("excluded-models", []),
+                    "disabled": group.get("disabled", False) or "*" in excluded,
                     "balance": {"fetched_at": iso(NOW), "balances": [{"amount": 37.07, "currency": "CNY"}]} if name == "deepseek" else None,
                 }
 
