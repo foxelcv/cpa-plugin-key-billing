@@ -1140,7 +1140,8 @@ func TestAudioTokenMigrationFromForkAndUpstreamSchemas(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := mustQueryRequestEvents(t, database, billing.RequestEventQuery{})
-			if _, err := database.db.Exec(`INSERT INTO api_keys(scope, preview) VALUES('scope', 'sk-dum…0001') ON CONFLICT(scope) DO NOTHING;`); err != nil {
+			if _, err := database.db.Exec(`INSERT INTO api_keys(scope, preview) VALUES('scope', 'sk-dum…0001') ON CONFLICT(scope) DO NOTHING;
+				UPDATE api_keys SET created_at = 0;`); err != nil {
 				t.Fatal(err)
 			}
 			if !tc.audio {
@@ -1167,6 +1168,11 @@ func TestAudioTokenMigrationFromForkAndUpstreamSchemas(t *testing.T) {
 			}
 			if got := mustLoad(t, migrated).State.Prices["dummy"].PriceRates; !reflect.DeepEqual(got, rates) {
 				t.Fatalf("price changed: %+v want %+v", got, rates)
+			}
+			// Only databases that never recorded a creation time get it from the first request.
+			var created int64
+			if err := migrated.db.QueryRow("SELECT created_at FROM api_keys WHERE scope = 'scope'").Scan(&created); err != nil || (created == 0) != (tc.name == "fork v35") {
+				t.Fatalf("created_at=%d err=%v", created, err)
 			}
 			fresh := openDatabase(t, filepath.Join(t.TempDir(), "fresh.db"))
 			for _, table := range []string{"api_keys", "plans", "prices", "request_events"} {

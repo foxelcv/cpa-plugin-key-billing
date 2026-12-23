@@ -74,7 +74,11 @@ func migrateSchema(tx *sql.Tx, version int, storedHeaders StoredQuotaHeaders) er
 	if version <= 29 {
 		steps = append(steps, migrateTokenDetails)
 	}
-	steps = append(steps, migratePlanExpiry, migrateVisitorHistory, migrateKeyDisabled, migrateKeyGuard, migrateAudioTokenDetails)
+	// Upstream databases stop at 31, so everything below 35 may lack these columns; at 35 a rerun would rewrite keys.
+	if version <= 34 {
+		steps = append(steps, migratePlanExpiry, migrateVisitorHistory, migrateKeyDisabled, migrateKeyGuard)
+	}
+	steps = append(steps, migrateAudioTokenDetails)
 	for _, step := range steps {
 		if err := step(tx); err != nil {
 			return err
