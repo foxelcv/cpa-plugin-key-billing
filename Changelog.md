@@ -1,5 +1,32 @@
 # Changelog
 
+## v1.7.1.0
+
+### 升级须知
+
+- 升级会自动把数据库迁移到 schema 37，旧版插件打不开迁移后的数据库。请先备份 `state_file`，回退旧版时须同时恢复升级前的备份。
+- 配置了插件 `store.version` 时须同步改为 `1.7.1.0`，否则 CPA 会跳过这个插件。
+- 同步过 API Key 之后，没有对应 Key 的请求返回 401，删掉最后一个 Key 后也一样。沿用原数据库改用 CPA Home，或访问控制插件不标明调用者时，需开启 `allow_unsynced_keys`。
+- `mask_api_key_view_emails` 默认改为开启，API Key 查询页隐藏完整邮箱；需要显示时设为 `false`。
+- 取消每个 Key 的访客历史范围设置，移除 `POST /keys/visitor-history` 接口和 Key 列表的 `visitor_history` 字段；原有取值保留在数据库中，不再生效。
+- 直接调用 API Key 查询接口的程序需适配：账号改用 `account_id` 标识，不再接受 `auth_index`、`credential_ref` 等参数。
+
+### 后端
+
+- 合并上游 v1.5.5、v1.5.6：音频 Token 单独计价、重复上报去重、Codex Fork 和子 Agent 优先沿用父会话凭证，并适配 CPA v8 管理接口。
+- API Key 查询接口只统计该 Key 自己的用量，账号用量最多回看 30 天；管理端接口不变。
+- 其他插件代客户端发起的请求同样检查 Key 状态、模型和凭证规则，不占并发名额，额度中途用完时不会中断原请求。
+- 允许的上游凭证都不提供所请求的模型时返回 403；凭证冷却或暂不可用时仍返回 503。
+- Key 的凭证白名单同步到 CPA 凭证分组；停用 Key 时在 CPA 中原位停用，保留凭证分组与计费状态。
+- 用量分析支持按模型和凭证筛选。
+
+### 前端
+
+- 重做 API Key 查询页，分为概览、用量、模型和记录，用量可按模型和账号筛选。
+- Key 列表支持删除 Key，保留历史记录，重新添加后恢复；凭证分组不一致时提示并可一键同步。
+- Key 可设置信任级别和审查方案，并同步到支持该功能的 CPA。
+- 套餐剩余额度与账号额度统一按 50% 和 20% 分级显示颜色。
+
 ## 1.7.0.0
 
 - API keys gain an administrator **enable switch** on the Keys tab (per row, plus batch Enable/Disable). A disabled key's requests are refused (403 `api_key_disabled`) and it can no longer sign in to the visitor page; enabling it restores both at once. New route `POST /keys/disabled` (`{scopes, disabled}`). SQLite schema moves to **v33** (`api_keys.disabled`, default 0); roll back only together with the state database backup.
