@@ -74,7 +74,11 @@ func migrateSchema(tx *sql.Tx, version int, storedHeaders StoredQuotaHeaders) er
 	if version <= 29 {
 		steps = append(steps, migrateTokenDetails)
 	}
-	steps = append(steps, migratePlanExpiry, migrateVisitorHistory, migrateKeyDisabled, migrateKeyGuard)
+	// Upstream databases stop at 31, so everything below 35 may lack these columns; at 35 a rerun would rewrite keys.
+	if version <= 34 {
+		steps = append(steps, migratePlanExpiry, migrateVisitorHistory, migrateKeyDisabled, migrateKeyGuard)
+	}
+	steps = append(steps, migrateAudioTokenDetails)
 	for _, step := range steps {
 		if err := step(tx); err != nil {
 			return err
@@ -907,6 +911,40 @@ func migrateKeyGuard(tx *sql.Tx) error {
 		if _, err := tx.Exec(`PRAGMA secure_delete = ` + setting); err != nil {
 			return fmt.Errorf("Restore secure delete setting: %w", err)
 		}
+	}
+	return nil
+}
+
+// Schema 36 adds audio token pricing. Upstream ships the same columns as its schema 31, a number this fork had already
+// used, so add only what is missing. A cleared hash makes the next sync reparse stored catalogs while prices stay usable.
+func migrateAudioTokenDetails(tx *sql.Tx) error {
+	for _, column := range []struct{ table, name, ddl string }{
+		{"prices", "audio_input_per_1m", "REAL"},
+		{"prices", "audio_cache_read_per_1m", "REAL"},
+		{"prices", "audio_output_per_1m", "REAL"},
+		{"request_events", "audio_input_tokens", "INTEGER"},
+		{"request_events", "audio_cache_read_tokens", "INTEGER"},
+		{"request_events", "audio_output_tokens", "INTEGER"},
+		{"request_events", "audio_input_cost", "REAL NOT NULL DEFAULT 0"},
+		{"request_events", "audio_cache_read_cost", "REAL NOT NULL DEFAULT 0"},
+		{"request_events", "audio_output_cost", "REAL NOT NULL DEFAULT 0"},
+		{"request_events", "applied_audio_input_per_1m", "REAL NOT NULL DEFAULT 0"},
+		{"request_events", "applied_audio_cache_read_per_1m", "REAL NOT NULL DEFAULT 0"},
+		{"request_events", "applied_audio_output_per_1m", "REAL NOT NULL DEFAULT 0"},
+	} {
+		var present int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, column.table, column.name).Scan(&present); err != nil {
+			return fmt.Errorf("Inspect %s table: %w", column.table, err)
+		}
+		if present > 0 {
+			continue
+		}
+		if _, err := tx.Exec(`ALTER TABLE ` + column.table + ` ADD COLUMN ` + column.name + ` ` + column.ddl); err != nil {
+			return fmt.Errorf("Add audio token detail pricing: %w", err)
+		}
+	}
+	if _, err := tx.Exec(`UPDATE reference_prices_metadata SET content_hash = ''`); err != nil {
+		return fmt.Errorf("Add audio token detail pricing: %w", err)
 	}
 	return nil
 }

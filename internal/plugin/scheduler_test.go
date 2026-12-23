@@ -4,388 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
+	"maps"
 	"testing"
 	"time"
 
 	"cpa-key-billing/internal/billing"
 )
-
-func configuredRoutingApp(t *testing.T, rule billing.RouteRule) (*App, string) {
-	app := newConfiguredApp(t)
-	const key = "sk-route-test-00000001"
-	scope := billing.CallerScope(key)
-	if _, err := app.store.SyncKeys([]string{key}, false); err != nil {
-		t.Fatal(err)
-	}
-	_, err := app.store.CreateRoute(billing.Route{ID: "route-test", Name: "Route", Rule: rule}, []string{scope})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return app, scope
-}
-
-func TestRoutedRequestWritesOneCombinedDebugLog(t *testing.T) {
-	app, scope := configuredRoutingApp(t, billing.RouteRule{Models: []string{"gpt-5.6"}})
-	raw, err := app.HandleMethod(MethodRequestInterceptBefore, mustMarshal(t, RequestInterceptRequest{RequestID: "request-1", SourceFormat: "openai", Model: "gpt-5.6", RequestedModel: "gpt-5.6", Metadata: map[string]any{MetadataCallerScope: scope}}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var intercept RequestInterceptResponse
-	decodeResult(t, raw, &intercept)
-	if intercept.Terminate {
-		t.Fatalf("intercept=%+v", intercept)
-	}
-	if _, err = app.HandleMethod(MethodRequestComplete, mustMarshal(t, RequestCompletion{RequestID: "request-1", Outcome: "succeeded", StatusCode: 200})); err != nil {
-		t.Fatal(err)
-	}
-	page, err := app.store.PluginLogsPage(billing.PluginLogQuery{Levels: []billing.PluginLogLevel{billing.PluginLogDebug}, Limit: 10})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(page.Entries) != 1 || !strings.HasPrefix(page.Entries[0].Message, "route ") {
-		t.Fatalf("entries=%+v", page.Entries)
-	}
-	var row map[string]any
-	if err = json.Unmarshal([]byte(strings.TrimPrefix(page.Entries[0].Message, "route ")), &row); err != nil {
-		t.Fatal(err)
-	}
-	if row["model_policy"] != "restricted" || row["credential_policy"] != "unrestricted" || row["outcome"] != "succeeded" {
-		t.Fatalf("row=%+v", row)
-	}
-}
-
-func TestUnrestrictedRouteWritesNoRoutingDebugLog(t *testing.T) {
-	app, scope := configuredRoutingApp(t, billing.RouteRule{})
-	if _, err := app.HandleMethod(MethodRequestInterceptBefore, mustMarshal(t, RequestInterceptRequest{RequestID: "unrestricted", SourceFormat: "openai", Model: "gpt-5.6", RequestedModel: "gpt-5.6", Metadata: map[string]any{MetadataCallerScope: scope}})); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := app.HandleMethod(MethodRequestComplete, mustMarshal(t, RequestCompletion{RequestID: "unrestricted", Outcome: "succeeded", StatusCode: 200})); err != nil {
-		t.Fatal(err)
-	}
-	page, err := app.store.PluginLogsPage(billing.PluginLogQuery{Levels: []billing.PluginLogLevel{billing.PluginLogDebug}, Limit: 10})
-	if err != nil || len(page.Entries) != 0 {
-		t.Fatalf("entries=%+v err=%v", page.Entries, err)
-	}
-}
-
-func TestAfterAuthEnforcesCredentialRoutesAndRecordsResults(t *testing.T) {
-	ref := billing.CredentialFingerprint
-	files := billing.CredentialProviderSelector{Source: billing.CredentialSourceAuthFiles, Provider: "codex"}
-	config := billing.CredentialProviderSelector{Source: billing.CredentialSourceAIProviders, Provider: "codex"}
-	for _, tc := range []struct {
-		name        string
-		rule        billing.RouteRule
-		id          string
-		candidate   *SchedulerAuthCandidate
-		displayOnly bool
-		runtime     string
-		want        string
-		wantCalls   int
-		debugOff    bool
-	}{
-		{name: "exact allow", rule: billing.RouteRule{CredentialIDs: []string{ref("A")}}, id: "A", want: "allow"},
-		{name: "issue 28 blacklist", rule: billing.RouteRule{CredentialIDs: []string{ref("A")}, DeniedCredentialIDs: []string{ref("B"), ref("C")}}, id: "B", want: "deny", debugOff: true},
-		{name: "outside whitelist", rule: billing.RouteRule{CredentialIDs: []string{ref("A")}}, id: "C", want: "deny"},
-		{name: "missing selected identity", rule: billing.RouteRule{CredentialIDs: []string{ref("A")}}, want: "unverified"},
-		{name: "exact allow needs no category lookup", rule: billing.RouteRule{CredentialIDs: []string{ref("A")}, CredentialProviders: []billing.CredentialProviderSelector{files}}, id: "A", want: "allow"},
-		{name: "exact deny needs no category lookup", rule: billing.RouteRule{DeniedCredentialIDs: []string{ref("B")}, DeniedCredentialProviders: []billing.CredentialProviderSelector{files}}, id: "B", want: "deny"},
-		{name: "host configuration identity survives display sync", rule: billing.RouteRule{CredentialProviders: []billing.CredentialProviderSelector{config}}, id: "config-A", candidate: &SchedulerAuthCandidate{ID: "config-A", Provider: "codex", Attributes: map[string]string{"source_backend": "config"}}, displayOnly: true, want: "allow"},
-		{name: "display data is not authorization", rule: billing.RouteRule{CredentialProviders: []billing.CredentialProviderSelector{config}}, id: "config-A", displayOnly: true, want: "unverified", wantCalls: 1},
-		{name: "current file identity overrides cache", rule: billing.RouteRule{CredentialProviders: []billing.CredentialProviderSelector{files}}, id: "file-A", candidate: &SchedulerAuthCandidate{ID: "file-A", Provider: "claude", Attributes: map[string]string{"source_backend": "file"}}, runtime: `{"auth":{"id":"file-A","auth_index":"selected-index","provider":"codex","source":"file","path":"/auth/dummy.json"}}`, want: "allow", wantCalls: 1},
-		{name: "category deny overrides exact allow", rule: billing.RouteRule{CredentialIDs: []string{ref("file-A")}, DeniedCredentialProviders: []billing.CredentialProviderSelector{files}}, id: "file-A", runtime: `{"auth":{"id":"file-A","auth_index":"selected-index","provider":"codex","source":"memory","path":"/auth/dummy.json"}}`, want: "deny", wantCalls: 1},
-		{name: "runtime credential", rule: billing.RouteRule{CredentialProviders: []billing.CredentialProviderSelector{config}}, id: "memory-A", runtime: `{"auth":{"id":"memory-A","auth_index":"selected-index","provider":"codex","runtime_only":true,"source":"memory"}}`, want: "allow", wantCalls: 1},
-		{name: "runtime unavailable", rule: billing.RouteRule{CredentialProviders: []billing.CredentialProviderSelector{files}}, id: "file-A", want: "unverified", wantCalls: 1},
-		{name: "runtime identity mismatch", rule: billing.RouteRule{CredentialProviders: []billing.CredentialProviderSelector{files}}, id: "file-A", runtime: `{"auth":{"id":"file-B","auth_index":"selected-index","provider":"codex","source":"file"}}`, want: "unverified", wantCalls: 1},
-		{name: "runtime index mismatch", rule: billing.RouteRule{CredentialProviders: []billing.CredentialProviderSelector{files}}, id: "file-A", runtime: `{"auth":{"id":"file-A","auth_index":"other-index","provider":"codex","source":"file"}}`, want: "unverified", wantCalls: 1},
-		{name: "incomplete runtime identity", rule: billing.RouteRule{CredentialProviders: []billing.CredentialProviderSelector{files}}, id: "file-A", runtime: `{"auth":{"id":"file-A","auth_index":"selected-index","source":"file"}}`, want: "unverified", wantCalls: 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			app := newTestApp(t)
-			t.Cleanup(app.Shutdown)
-			cfg := testConfigYAML(t, true)
-			if tc.debugOff {
-				cfg = []byte(strings.ReplaceAll(string(cfg), "debug: true", "debug: false"))
-			}
-			if _, err := app.HandleMethod(MethodPluginRegister, mustMarshal(t, LifecycleRequest{ConfigYAML: cfg})); err != nil {
-				t.Fatal(err)
-			}
-			const key = "sk-issue28-dummy-key"
-			scope := billing.CallerScope(key)
-			if _, err := app.store.SyncKeys([]string{key}, false); err != nil {
-				t.Fatal(err)
-			}
-			if err := app.store.SetConcurrencyLimit(scope, 1); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := app.store.CreateRoute(billing.Route{ID: "credential-route", Name: "Credential route", Rule: tc.rule}, []string{scope}); err != nil {
-				t.Fatal(err)
-			}
-			if tc.candidate != nil {
-				app.observeCandidates([]SchedulerAuthCandidate{*tc.candidate})
-			}
-			if tc.displayOnly {
-				app.routingMu.Lock()
-				provider := "codex"
-				if tc.candidate != nil {
-					provider = "claude"
-				}
-				app.replaceSyncedCredentials(nil, map[string]billing.ConfigCredential{ref(tc.id): {ConfigCredentialDetails: billing.ConfigCredentialDetails{Provider: provider}}})
-				app.routingMu.Unlock()
-			}
-			calls := 0
-			app.SetHostCaller(func(method string, payload any) (json.RawMessage, error) {
-				calls++
-				if method != hostAuthGetRuntime || payload.(map[string]string)["auth_index"] != "selected-index" {
-					t.Fatalf("unexpected host call: %s %+v", method, payload)
-				}
-				if tc.runtime == "" {
-					return nil, fmt.Errorf("dummy upstream secret must not appear in logs")
-				}
-				return json.RawMessage(tc.runtime), nil
-			})
-			req := RequestInterceptRequest{RequestID: "selected-request", SourceFormat: "openai", Model: "gpt-5.6", RequestedModel: "gpt-5.6", Metadata: map[string]any{MetadataCallerScope: scope}}
-			raw, err := app.HandleMethod(MethodRequestInterceptBefore, mustMarshal(t, req))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var response RequestInterceptResponse
-			decodeResult(t, raw, &response)
-			if response.Terminate {
-				t.Fatalf("admission refused: %+v", response)
-			}
-			// The executor may receive a different model alias. Only credential
-			// permissions are checked here, using the exact selected host identity.
-			req.Model = "actual-upstream-model"
-			req.Metadata[MetadataSelectedAuth] = tc.id
-			req.Metadata[MetadataSelectedIndex] = "selected-index"
-			raw, err = app.HandleMethod(MethodRequestInterceptAfter, mustMarshal(t, req))
-			if err != nil {
-				t.Fatal(err)
-			}
-			decodeResult(t, raw, &response)
-			rejected := tc.want != "allow"
-			if response.Terminate != rejected || rejected && response.StatusCode != 503 {
-				t.Fatalf("response=%+v want=%s", response, tc.want)
-			}
-			wantInFlight := 1
-			if rejected {
-				wantInFlight = 0
-			}
-			if active := app.store.CredentialConcurrency(scope)[ref(tc.id)]; active != wantInFlight {
-				t.Fatalf("credential in-flight requests = %d, want %d", active, wantInFlight)
-			}
-			if rejected {
-				code := "routing_credential_mismatch"
-				if tc.want == "unverified" {
-					code = "routing_credential_unverified"
-				}
-				if !strings.Contains(string(response.ResponseBody), code) {
-					t.Fatalf("response=%s want code %s", response.ResponseBody, code)
-				}
-			}
-			if calls != tc.wantCalls {
-				t.Fatalf("host calls=%d want=%d", calls, tc.wantCalls)
-			}
-			outcome, status := "succeeded", 200
-			if rejected {
-				outcome, status = "rejected", 503
-			}
-			if _, err := app.HandleMethod(MethodRequestComplete, mustMarshal(t, RequestCompletion{RequestID: req.RequestID, Outcome: outcome, StatusCode: status})); err != nil {
-				t.Fatal(err)
-			}
-			if current := app.store.KeyViews()[0].CurrentConcurrency; current != 0 {
-				t.Fatalf("completion leaked %d concurrency slots", current)
-			}
-			page, err := app.store.PluginLogsPage(billing.PluginLogQuery{Levels: []billing.PluginLogLevel{billing.PluginLogDebug, billing.PluginLogError}, Limit: 10})
-			if err != nil || len(page.Entries) != 1 {
-				t.Fatalf("entries=%+v err=%v", page.Entries, err)
-			}
-			var row map[string]any
-			if err := json.Unmarshal([]byte(strings.TrimPrefix(page.Entries[0].Message, "route ")), &row); err != nil {
-				t.Fatal(err)
-			}
-			if row["credential_policy"] != "restricted" || row["credential_result"] != tc.want || row["outcome"] != outcome {
-				t.Fatalf("row=%+v", row)
-			}
-			if tc.candidate != nil && tc.want == "allow" && !strings.HasPrefix(row["selected_credential"].(string), "codex · ") {
-				t.Fatalf("selected credential used a stale or UI-supplied provider: %+v", row)
-			}
-			if rejected && (page.Entries[0].Level != billing.PluginLogError || row["credential_error"] == nil) {
-				t.Fatalf("rejection is not an actionable error: %+v", page.Entries[0])
-			}
-			if strings.Contains(page.Entries[0].Message, "dummy upstream secret") || strings.Contains(string(response.ResponseBody), "dummy upstream secret") {
-				t.Fatal("host error leaked into public diagnostics")
-			}
-			if len(requestEventEntries(t, app)) != 0 {
-				t.Fatal("routing bookkeeping fabricated provider usage")
-			}
-		})
-	}
-}
-
-func TestMissingRoutedCredentialIsExplicitInLog(t *testing.T) {
-	levels := map[routingShortfall]billing.PluginLogLevel{
-		routeUnavailable: billing.PluginLogInfo, routeNoCredential: billing.PluginLogError, routeNoMatch: billing.PluginLogInfo,
-	}
-	for _, shortfall := range routingShortfalls {
-		t.Run(shortfall.result, func(t *testing.T) {
-			app, scope := configuredRoutingApp(t, billing.RouteRule{CredentialProviders: []billing.CredentialProviderSelector{{Source: billing.CredentialSourceAuthFiles, Provider: "codex"}}})
-			if _, err := app.HandleMethod(MethodRequestInterceptBefore, mustMarshal(t, RequestInterceptRequest{RequestID: "no-match", Model: "codex/deepseek", RequestedModel: "codex/deepseek", Metadata: map[string]any{MetadataCallerScope: scope}})); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := app.HandleMethod(MethodRequestComplete, mustMarshal(t, RequestCompletion{RequestID: "no-match", Outcome: "failed", StatusCode: 503, Error: shortfall.message})); err != nil {
-				t.Fatal(err)
-			}
-			page, err := app.store.PluginLogsPage(billing.PluginLogQuery{Limit: 10})
-			if err != nil || len(page.Entries) == 0 || page.Entries[0].Level != levels[shortfall] {
-				t.Fatalf("entries=%+v err=%v", page.Entries, err)
-			}
-			var row map[string]any
-			if err := json.Unmarshal([]byte(strings.TrimPrefix(page.Entries[0].Message, "route ")), &row); err != nil {
-				t.Fatal(err)
-			}
-			if row["credential_result"] != shortfall.result {
-				t.Fatalf("row=%+v", row)
-			}
-		})
-	}
-}
-
-func TestRejectedModelLogsCredentialStageAsNotReached(t *testing.T) {
-	app, scope := configuredRoutingApp(t, billing.RouteRule{Models: []string{"deepseek-v4"}, CredentialIDs: []string{billing.CredentialFingerprint("auth-a")}})
-	raw, err := app.HandleMethod(MethodRequestInterceptBefore, mustMarshal(t, RequestInterceptRequest{RequestID: "model-denied", SourceFormat: "openai", Model: "gpt-5.6", RequestedModel: "gpt-5.6", Metadata: map[string]any{MetadataCallerScope: scope}}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var response RequestInterceptResponse
-	decodeResult(t, raw, &response)
-	if !response.Terminate || response.StatusCode != 403 {
-		t.Fatalf("response=%+v", response)
-	}
-	if _, err := app.HandleMethod(MethodRequestComplete, mustMarshal(t, RequestCompletion{RequestID: "model-denied", Outcome: "rejected", StatusCode: 403})); err != nil {
-		t.Fatal(err)
-	}
-	page, err := app.store.PluginLogsPage(billing.PluginLogQuery{Levels: []billing.PluginLogLevel{billing.PluginLogDebug}, Limit: 10})
-	if err != nil || len(page.Entries) != 1 {
-		t.Fatalf("entries=%+v err=%v", page.Entries, err)
-	}
-	var row map[string]any
-	if err := json.Unmarshal([]byte(strings.TrimPrefix(page.Entries[0].Message, "route ")), &row); err != nil {
-		t.Fatal(err)
-	}
-	if row["model_result"] != "deny" || row["credential_result"] != "not_reached" {
-		t.Fatalf("row=%+v", row)
-	}
-}
-
-func TestRoutingDebugLogMasksSecretLikeLabelsAndModels(t *testing.T) {
-	const secret = "sk-super-secret-value-123456"
-	app, scope := configuredRoutingApp(t, billing.RouteRule{Models: []string{secret}})
-	if err := app.store.SetLabel(scope, "owner@example.com "+secret); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := app.HandleMethod(MethodRequestInterceptBefore, mustMarshal(t, RequestInterceptRequest{RequestID: "secret-log", SourceFormat: "openai", Model: secret, RequestedModel: secret, Metadata: map[string]any{MetadataCallerScope: scope}})); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := app.HandleMethod(MethodRequestComplete, mustMarshal(t, RequestCompletion{RequestID: "secret-log", Outcome: "succeeded", StatusCode: 200})); err != nil {
-		t.Fatal(err)
-	}
-	page, err := app.store.PluginLogsPage(billing.PluginLogQuery{Levels: []billing.PluginLogLevel{billing.PluginLogDebug}, Limit: 10})
-	if err != nil || len(page.Entries) != 1 {
-		t.Fatalf("page=%+v err=%v", page, err)
-	}
-	for _, plaintext := range []string{secret, "owner@example.com"} {
-		if strings.Contains(page.Entries[0].Message, plaintext) {
-			t.Fatalf("routing log leaked %q: %s", plaintext, page.Entries[0].Message)
-		}
-	}
-}
-
-func TestAIProviderCredentialDisplayNameMasksKeysAndAccounts(t *testing.T) {
-	name := safeCredentialName("codex-sk-secret1234-private@example.com.json", "private@example.com", "codex", billing.CredentialFingerprint("id"))
-	for _, secret := range []string{"sk-secret1234", "private@example.com"} {
-		if strings.Contains(name, secret) {
-			t.Fatalf("safe name %q leaked %q", name, secret)
-		}
-	}
-}
-
-func TestAuthFileCredentialDisplayNameFollowsCPAMC(t *testing.T) {
-	const fileName = "codex-1dfbc38b-wrong@example.com-pro.json"
-	for _, test := range []struct {
-		file hostAuthFile
-		want string
-	}{
-		{hostAuthFile{Name: fileName, Label: "private label", Email: "user@example.com", ProjectID: "project-1"}, "user@example.com"},
-		{hostAuthFile{Name: fileName, ProjectID: "project-1"}, "project-1"},
-		{hostAuthFile{Name: fileName, Account: "sk-upstream-secret-value"}, "codex-1dfbc38b-wrong@example.com-pro"},
-	} {
-		if got := credentialDisplayName(test.file, billing.CredentialSourceAuthFiles, "codex", billing.CredentialFingerprint("id")); got != test.want {
-			t.Fatalf("name = %q, want %q", got, test.want)
-		}
-	}
-}
-
-func TestCredentialLogNameKeepsAuthFileEmailAndMasksAIProvider(t *testing.T) {
-	if got := credentialLogName(credentialView{Source: billing.CredentialSourceAuthFiles, ProviderName: "codex", DisplayName: "user@example.com"}); got != "codex · user@example.com" {
-		t.Fatalf("auth-file log name=%q", got)
-	}
-	const secret = "sk-super-secret-value-123456"
-	got := credentialLogName(credentialView{Source: billing.CredentialSourceAIProviders, ProviderName: "codex", DisplayName: secret})
-	if strings.Contains(got, secret) {
-		t.Fatalf("AI Provider log name leaked secret: %q", got)
-	}
-}
-
-func TestAIProviderCredentialLearnsMaskedAPIKeyFromUsage(t *testing.T) {
-	app := newConfiguredApp(t)
-	const upstreamKey = "sk-dummy-upstream-secret-1234"
-	app.observeCandidates([]SchedulerAuthCandidate{{ID: "config-codex", Provider: "codex", Attributes: map[string]string{"source": "config:codex[abc]"}}})
-	app.observeRouteCredential(RequestInterceptRequest{Metadata: map[string]any{MetadataSelectedAuth: "config-codex", MetadataSelectedIndex: "auth-index"}}, "unrestricted", "")
-	publishUsageRecord(t, app, UsageRecord{Provider: "codex", APIKey: "downstream-key", AuthIndex: "auth-index", AuthType: "apikey", Source: upstreamKey})
-
-	credentials := app.credentialInventory()
-	if len(credentials) != 1 || credentials[0].DisplayName != billing.PreviewKey(upstreamKey) {
-		t.Fatalf("credentials=%+v", credentials)
-	}
-	if strings.Contains(credentials[0].DisplayName, upstreamKey) {
-		t.Fatalf("credential display name leaked upstream key: %q", credentials[0].DisplayName)
-	}
-
-	publishUsageRecord(t, app, UsageRecord{Provider: "codex", APIKey: "downstream-key", AuthIndex: "auth-index", AuthType: "apikey", Source: "downstream-key"})
-	if got := app.credentialInventory()[0].DisplayName; got != billing.PreviewKey(upstreamKey) {
-		t.Fatalf("downstream key fallback replaced credential display name: %q", got)
-	}
-}
-
-func TestCredentialSourceClassification(t *testing.T) {
-	tests := []struct {
-		name       string
-		attributes map[string]string
-		want       string
-	}{
-		{name: "config backend", attributes: map[string]string{"source_backend": "config"}, want: billing.CredentialSourceAIProviders},
-		{name: "config source", attributes: map[string]string{"source": "config:codex[0]"}, want: billing.CredentialSourceAIProviders},
-		{name: "runtime backend", attributes: map[string]string{"source_backend": "memory"}, want: billing.CredentialSourceAIProviders},
-		{name: "runtime marker", attributes: map[string]string{"runtime_only": "true", "path": "/ignored"}, want: billing.CredentialSourceAIProviders},
-		{name: "file backend", attributes: map[string]string{"source_backend": "file"}, want: billing.CredentialSourceAuthFiles},
-		{name: "remote auth file", attributes: map[string]string{"source_backend": "postgres"}, want: billing.CredentialSourceAuthFiles},
-		{name: "path", attributes: map[string]string{"path": "/auth/codex.json", "auth_kind": "apikey"}, want: billing.CredentialSourceAuthFiles},
-		{name: "auth kind is not source", attributes: map[string]string{"auth_kind": "apikey"}, want: ""},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			got := credentialSourceFromCandidate(SchedulerAuthCandidate{Attributes: test.attributes})
-			if got != test.want {
-				t.Fatalf("source=%q, want %q", got, test.want)
-			}
-		})
-	}
-	if got := credentialSourceFromHost(hostAuthFile{RuntimeOnly: true, Source: "file", Path: "/ignored"}); got != billing.CredentialSourceAIProviders {
-		t.Fatalf("runtime-only host credential source=%q", got)
-	}
-}
 
 func schedulerRequest(scope string, candidates ...SchedulerAuthCandidate) SchedulerPickRequest {
 	request := SchedulerPickRequest{Model: "gpt-5.6", Candidates: candidates}
@@ -395,10 +19,7 @@ func schedulerRequest(scope string, candidates ...SchedulerAuthCandidate) Schedu
 
 func TestSchedulerSeparatesSameProviderBySource(t *testing.T) {
 	app, scope := configuredRoutingApp(t, billing.RouteRule{CredentialProviders: []billing.CredentialProviderSelector{{Source: billing.CredentialSourceAIProviders, Provider: "codex"}}})
-	req := schedulerRequest(scope,
-		SchedulerAuthCandidate{ID: "file-codex", Provider: "codex", Attributes: map[string]string{"path": "/auth/codex.json"}},
-		SchedulerAuthCandidate{ID: "config-codex", Provider: "codex", Attributes: map[string]string{"source": "config:codex[abc]"}},
-	)
+	req := schedulerRequest(scope, SchedulerAuthCandidate{ID: "file-codex"}, SchedulerAuthCandidate{ID: "config-codex"})
 	raw, err := app.HandleMethod(MethodSchedulerPick, mustMarshal(t, req))
 	if err != nil {
 		t.Fatal(err)
@@ -407,18 +28,6 @@ func TestSchedulerSeparatesSameProviderBySource(t *testing.T) {
 	decodeResult(t, raw, &response)
 	if !response.Handled || response.AuthID != "config-codex" {
 		t.Fatalf("response=%+v", response)
-	}
-}
-
-func TestUnclassifiedCandidateRequiresExactAllowlistReference(t *testing.T) {
-	candidate := SchedulerAuthCandidate{ID: "opaque-auth", Provider: "codex", Attributes: map[string]string{"auth_kind": "apikey"}}
-	providerOnly := billing.RoutingDecision{RouteRule: billing.RouteRule{CredentialProviders: []billing.CredentialProviderSelector{{Source: billing.CredentialSourceAIProviders, Provider: "codex"}}}}
-	if candidateAllowed(candidate, providerOnly) {
-		t.Fatal("unclassified candidate matched a provider selector")
-	}
-	exact := billing.RoutingDecision{RouteRule: billing.RouteRule{CredentialIDs: []string{billing.CredentialFingerprint(candidate.ID)}}}
-	if !candidateAllowed(candidate, exact) {
-		t.Fatal("unclassified candidate did not match its exact fingerprint")
 	}
 }
 
@@ -433,7 +42,7 @@ func TestSchedulerKeepsRestrictedPoolsLocal(t *testing.T) {
 		{billing.RouteRule{DeniedCredentialIDs: []string{billing.CredentialFingerprint("outside")}}, true},
 	} {
 		app, scope := configuredRoutingApp(t, tc.rule)
-		raw, err := app.HandleMethod(MethodSchedulerPick, mustMarshal(t, schedulerRequest(scope, SchedulerAuthCandidate{ID: "config-codex", Provider: "codex", Attributes: map[string]string{"source": "config:codex[abc]"}})))
+		raw, err := app.HandleMethod(MethodSchedulerPick, mustMarshal(t, schedulerRequest(scope, SchedulerAuthCandidate{ID: "config-codex"})))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -445,137 +54,37 @@ func TestSchedulerKeepsRestrictedPoolsLocal(t *testing.T) {
 	}
 }
 
-func TestSchedulerCredentialPolicyIsIndependentOfRequestedModel(t *testing.T) {
-	app, scope := configuredRoutingApp(t, billing.RouteRule{
-		Models: []string{"public-model"},
-		CredentialProviders: []billing.CredentialProviderSelector{{
-			Source: billing.CredentialSourceAuthFiles, Provider: "codex",
-		}},
-	})
-	if err := app.store.SetKeyRoutes(scope, billing.RouteBindings{RouteIDs: []string{"route-test"}, RouteRule: billing.RouteRule{Models: []string{"direct-model"}}}); err != nil {
-		t.Fatal(err)
-	}
-	for _, test := range []struct {
-		upstream, requested string
-	}{
-		{upstream: "public-model"},
-		{upstream: "direct-model"},
-		{upstream: "upstream-model", requested: "public-model"},
-		{upstream: "upstream-model", requested: "direct-model"},
-	} {
-		t.Run(test.upstream+"/"+test.requested, func(t *testing.T) {
-			req := schedulerRequest(scope,
-				SchedulerAuthCandidate{ID: "file-codex", Provider: "codex", Attributes: map[string]string{"path": "/auth/codex.json"}},
-				SchedulerAuthCandidate{ID: "config-codex", Provider: "codex", Attributes: map[string]string{"source": "config:codex[0]"}},
-			)
-			req.Model = test.upstream
-			req.Options.Metadata[MetadataRequestedModel] = test.requested
-			raw, err := app.HandleMethod(MethodSchedulerPick, mustMarshal(t, req))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var response SchedulerPickResponse
-			decodeResult(t, raw, &response)
-			if !response.Handled || response.AuthID != "file-codex" {
-				t.Fatalf("response=%+v", response)
-			}
-		})
-	}
-}
-
-func TestSchedulerUsesCredentialsFromEveryBoundRoute(t *testing.T) {
-	app, scope := configuredRoutingApp(t, billing.RouteRule{
-		Models: []string{"model-a"}, CredentialIDs: []string{billing.CredentialFingerprint("auth-a")},
-	})
-	if _, err := app.store.CreateRoute(billing.Route{ID: "route-b", Name: "Route B", Rule: billing.RouteRule{
-		Models: []string{"model-b"}, CredentialIDs: []string{billing.CredentialFingerprint("auth-b")},
-	}}, []string{scope}); err != nil {
-		t.Fatal(err)
-	}
-	for _, test := range []struct {
-		model, credential string
-	}{
-		{model: "model-a", credential: "auth-b"},
-		{model: "model-b", credential: "auth-a"},
-	} {
-		t.Run(test.model, func(t *testing.T) {
-			candidate := SchedulerAuthCandidate{ID: test.credential, Provider: "codex"}
-			req := schedulerRequest(scope, candidate, SchedulerAuthCandidate{ID: "outside", Provider: "codex"})
-			req.Model = test.model
-			raw, err := app.HandleMethod(MethodSchedulerPick, mustMarshal(t, req))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var response SchedulerPickResponse
-			decodeResult(t, raw, &response)
-			if !response.Handled || response.AuthID != test.credential {
-				t.Fatalf("credential from another route was not selected: %+v", response)
-			}
-		})
-	}
-}
-
-// Hosts offer only usable candidates; host.auth.models tells whether an allowed
-// credential serves the model at all.
 func TestSchedulerFailsClosedWithoutAUsableRoutedCandidate(t *testing.T) {
-	const serves = `{"credentials":[{"id":"wanted","provider":"codex","models":["gpt-5.6"]},{"id":"a","provider":"codex","models":["gpt-5.6"]},{"id":"outside","provider":"codex","models":["gpt-5.6"]}]}`
 	tests := []struct {
 		name       string
 		rule       billing.RouteRule
 		candidates []SchedulerAuthCandidate
-		models     string
 		want       routingShortfall
 	}{
 		{
-			name: "credential models unavailable",
-			rule: billing.RouteRule{CredentialIDs: []string{billing.CredentialFingerprint("wanted")}},
-			candidates: []SchedulerAuthCandidate{
-				{ID: "other", Provider: "codex", Attributes: map[string]string{"path": "/other"}},
-			},
-			want: routeNoMatch,
+			name:       "allowed credential unavailable",
+			rule:       billing.RouteRule{CredentialIDs: []string{billing.CredentialFingerprint("wanted")}},
+			candidates: []SchedulerAuthCandidate{{ID: "other"}},
+			want:       routeUnavailable,
 		},
 		{
-			name: "allowed credential unavailable",
-			rule: billing.RouteRule{CredentialIDs: []string{billing.CredentialFingerprint("wanted")}},
-			candidates: []SchedulerAuthCandidate{
-				{ID: "other", Provider: "codex", Attributes: map[string]string{"path": "/other"}},
-			},
-			models: serves,
-			want:   routeUnavailable,
+			name:       "all denied",
+			rule:       billing.RouteRule{DeniedCredentialIDs: []string{billing.CredentialFingerprint("wanted"), billing.CredentialFingerprint("other"), billing.CredentialFingerprint("a")}},
+			candidates: []SchedulerAuthCandidate{{ID: "a"}},
+			want:       routeNoCredential,
 		},
 		{
-			name: "all denied",
-			rule: billing.RouteRule{DeniedCredentialIDs: []string{billing.CredentialFingerprint("wanted"), billing.CredentialFingerprint("a"), billing.CredentialFingerprint("outside")}},
-			candidates: []SchedulerAuthCandidate{
-				{ID: "outside", Provider: "codex", Attributes: map[string]string{"path": "/outside"}},
-			},
-			models: serves,
-			want:   routeNoCredential,
-		},
-		{
-			name: "non-positive weight",
-			rule: billing.RouteRule{CredentialIDs: []string{billing.CredentialFingerprint("a")}},
-			candidates: []SchedulerAuthCandidate{
-				{ID: "a", Provider: "codex", Attributes: map[string]string{"path": "/a", "weight": "0"}},
-				{ID: "outside", Provider: "codex", Attributes: map[string]string{"path": "/outside"}},
-			},
-			models: serves,
-			want:   routeUnavailable,
+			name:       "non-positive weight",
+			rule:       billing.RouteRule{CredentialIDs: []string{billing.CredentialFingerprint("a")}},
+			candidates: []SchedulerAuthCandidate{{ID: "a", Attributes: map[string]string{"weight": "0"}}, {ID: "other"}},
+			want:       routeUnavailable,
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			app, scope := configuredRoutingApp(t, test.rule)
+			app.SetHostCaller(routingTestHost("wanted", "other", "a"))
 			app.scheduler.configure(billing.RoutingConfig{Strategy: "weighted-round-robin", SessionAffinityTTL: "1h"}, true)
-			app.SetHostCaller(func(method string, _ any) (json.RawMessage, error) {
-				if method != hostAuthModels {
-					t.Fatalf("host method = %q", method)
-				}
-				if test.models == "" {
-					return nil, errors.New("dummy host failure")
-				}
-				return json.RawMessage(test.models), nil
-			})
 			raw, err := app.HandleMethod(MethodSchedulerPick, mustMarshal(t, schedulerRequest(scope, test.candidates...)))
 			if err != nil {
 				t.Fatal(err)
@@ -584,18 +93,119 @@ func TestSchedulerFailsClosedWithoutAUsableRoutedCandidate(t *testing.T) {
 			if err := json.Unmarshal(raw, &envelope); err != nil {
 				t.Fatal(err)
 			}
-			if envelope.OK || envelope.Error == nil || envelope.Error.HTTPStatus != 503 || envelope.Error.Message != test.want.message {
-				t.Fatalf("envelope=%+v, want %q", envelope, test.want.message)
+			if envelope.OK || envelope.Error == nil || envelope.Error.HTTPStatus != test.want.status || envelope.Error.Message != test.want.message("gpt-5.6") {
+				t.Fatalf("envelope=%+v, want %q", envelope, test.want.message("gpt-5.6"))
 			}
 		})
 	}
+	t.Run("host failure", func(t *testing.T) {
+		app, scope := configuredRoutingApp(t, billing.RouteRule{CredentialIDs: []string{billing.CredentialFingerprint("a")}})
+		app.SetHostCaller(func(string, any) (json.RawMessage, error) { return nil, errors.New("dummy host failure") })
+		if _, err := app.HandleMethod(MethodSchedulerPick, mustMarshal(t, schedulerRequest(scope, SchedulerAuthCandidate{ID: "a"}))); err == nil {
+			t.Fatal("scheduler picked without reading upstream credentials")
+		}
+	})
+}
+
+func TestSchedulerRejectsExplicitlyOnlyOnNegotiatedHosts(t *testing.T) {
+	app, path := newAppWithPriceAndState(t, true)
+	app.SetHostCaller(routingTestHost("a", "b"))
+	const key = "dummy-reject-key"
+	if _, err := app.store.SyncKeys([]string{key}, false); err != nil {
+		t.Fatal(err)
+	}
+	scope := billing.CallerScope(key)
+	rule := billing.RouteRule{CredentialIDs: []string{billing.CredentialFingerprint("a")}}
+	if _, err := app.store.CreateRoute(billing.Route{Name: "restricted", Rule: rule}, []string{scope}); err != nil {
+		t.Fatal(err)
+	}
+	configure := func(t *testing.T, method, strategy string, schema uint32) error {
+		t.Helper()
+		_, err := app.HandleMethod(method, mustMarshal(t, LifecycleRequest{
+			ConfigYAML:    []byte(fmt.Sprintf("enabled: true\nstate_file: %q\nrouting:\n  strategy: %s\n", path, strategy)),
+			SchemaVersion: schema,
+		}))
+		return err
+	}
+	pick := func(t *testing.T, req SchedulerPickRequest) []byte {
+		t.Helper()
+		raw, err := app.HandleMethod(MethodSchedulerPick, mustMarshal(t, req))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	// The host decodes these names, so compare the exact set of fields sent.
+	assertResult := func(t *testing.T, raw []byte, want map[string]any) {
+		t.Helper()
+		var got map[string]any
+		decodeResult(t, raw, &got)
+		if !maps.Equal(got, want) {
+			t.Fatalf("result = %v, want %v", got, want)
+		}
+	}
+	// One app serves every step in turn, so a capability kept or lost by mistake would show.
+	for _, step := range []struct {
+		name, method, strategy string
+		schema                 uint32
+		fails, reject          bool
+	}{
+		{"register at 7", MethodPluginRegister, "round-robin", 7, false, false},
+		{"failed upgrade", MethodPluginReconfigure, "invalid", 13, true, false},
+		{"reconfigure at 13", MethodPluginReconfigure, "round-robin", 13, false, true},
+		{"failed downgrade", MethodPluginReconfigure, "invalid", 7, true, true},
+		{"downgrade to 12", MethodPluginReconfigure, "round-robin", 12, false, false},
+		{"register above 13", MethodPluginRegister, "round-robin", 14, false, true},
+		{"reconfigure without a schema", MethodPluginReconfigure, "round-robin", 0, false, false},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			if err := configure(t, step.method, step.strategy, step.schema); (err != nil) != step.fails {
+				t.Fatalf("%s error = %v, want failure = %v", step.method, err, step.fails)
+			}
+			for _, want := range []struct {
+				model     string
+				shortfall routingShortfall
+			}{{"gpt-5.6", routeUnavailable}, {"unserved-model", routeNoCredential}} {
+				req := schedulerRequest(scope, SchedulerAuthCandidate{ID: "b"})
+				req.Model = want.model
+				raw, message := pick(t, req), want.shortfall.message(want.model)
+				if step.reject {
+					assertResult(t, raw, map[string]any{
+						"Handled": true, "Reject": true, "RejectReason": message,
+						"RejectCode": "no_routed_credential", "RejectHTTPStatus": float64(want.shortfall.status),
+					})
+					continue
+				}
+				var envelope Envelope
+				if err := json.Unmarshal(raw, &envelope); err != nil {
+					t.Fatal(err)
+				}
+				if envelope.OK || envelope.Error == nil || *envelope.Error != (EnvelopeError{"no_routed_credential", message, want.shortfall.status}) {
+					t.Fatalf("envelope = %s, want error %q", raw, message)
+				}
+			}
+			candidates := []SchedulerAuthCandidate{{ID: "a"}, {ID: "b"}}
+			assertResult(t, pick(t, schedulerRequest(scope, candidates...)), map[string]any{"AuthID": "a", "Handled": true})
+			unrestricted := billing.CallerScope("dummy-unrestricted-key")
+			assertResult(t, pick(t, schedulerRequest(unrestricted, candidates...)), map[string]any{"Handled": false})
+		})
+	}
+	t.Run("host failure at 13", func(t *testing.T) {
+		if err := configure(t, MethodPluginReconfigure, "round-robin", 13); err != nil {
+			t.Fatal(err)
+		}
+		app.SetHostCaller(func(string, any) (json.RawMessage, error) { return nil, errors.New("dummy host failure") })
+		if raw, err := app.HandleMethod(MethodSchedulerPick, mustMarshal(t, schedulerRequest(scope, SchedulerAuthCandidate{ID: "b"}))); err == nil {
+			t.Fatalf("internal failure returned %s, want a plugin error", raw)
+		}
+	})
 }
 
 func TestSchedulerUsesConfiguredStrategies(t *testing.T) {
 	candidates := []SchedulerAuthCandidate{
-		{ID: "a", Provider: "codex", Attributes: map[string]string{"path": "/a", "weight": "2"}},
-		{ID: "b", Provider: "codex", Attributes: map[string]string{"path": "/b", "weight": "1"}},
-		{ID: "outside", Provider: "codex", Attributes: map[string]string{"path": "/outside", "weight": "1000"}},
+		{ID: "a", Attributes: map[string]string{"weight": "2"}},
+		{ID: "b", Attributes: map[string]string{"weight": "1"}},
+		{ID: "outside", Attributes: map[string]string{"weight": "1000"}},
 	}
 	for _, test := range []struct {
 		name string
@@ -645,7 +255,7 @@ func TestSchedulerUsesConfiguredStrategies(t *testing.T) {
 		if strategy == "weighted-round-robin" {
 			want = "b"
 		}
-		got := scheduler.pick("key", "pool", "", []SchedulerAuthCandidate{{ID: "a", Priority: 10, Attributes: map[string]string{"weight": "0"}}, {ID: "b"}}, time.Now())
+		got := scheduler.pick("key", "pool", nil, []SchedulerAuthCandidate{{ID: "a", Priority: 10, Attributes: map[string]string{"weight": "0"}}, {ID: "b"}}, time.Now())
 		if got != want {
 			t.Fatalf("%s: zero-weight priority picked %q, want %q", strategy, got, want)
 		}
@@ -660,33 +270,33 @@ func TestSubsetSchedulerKeepsAPIKeysAndTemporaryCandidateChangesIndependent(t *t
 		{ID: "a", Attributes: map[string]string{"weight": "1"}},
 		{ID: "b", Attributes: map[string]string{"weight": "1"}},
 	}
-	firstA := scheduler.pick("key-a", "pool", "", candidates, now)
-	firstB := scheduler.pick("key-b", "pool", "", candidates, now)
+	firstA := scheduler.pick("key-a", "pool", nil, candidates, now)
+	firstB := scheduler.pick("key-b", "pool", nil, candidates, now)
 	if firstA != "a" || firstB != "a" {
 		t.Fatalf("first picks key-a=%q key-b=%q, want independent pools", firstA, firstB)
 	}
-	if picked := scheduler.pick("key-a", "pool", "", candidates[1:], now); picked != "b" {
+	if picked := scheduler.pick("key-a", "pool", nil, candidates[1:], now); picked != "b" {
 		t.Fatalf("temporary subset pick=%q", picked)
 	}
-	if picked := scheduler.pick("key-a", "pool", "", candidates, now); picked != "b" {
+	if picked := scheduler.pick("key-a", "pool", nil, candidates, now); picked != "b" {
 		t.Fatalf("restored candidate pick=%q, want preserved smooth scores", picked)
 	}
-	if picked := scheduler.pick("key-b", "pool", "", candidates, now); picked != "b" {
+	if picked := scheduler.pick("key-b", "pool", nil, candidates, now); picked != "b" {
 		t.Fatalf("key-b second pick=%q, key-a must not advance it", picked)
 	}
-	if picked := scheduler.pick("key-a", "pool", "", candidates, now); picked != "a" {
+	if picked := scheduler.pick("key-a", "pool", nil, candidates, now); picked != "a" {
 		t.Fatalf("key-a third pick=%q", picked)
 	}
 	scheduler.prune(map[string]struct{}{"key-a": {}})
-	if picked := scheduler.pick("key-a", "pool", "", candidates, now); picked != "b" {
+	if picked := scheduler.pick("key-a", "pool", nil, candidates, now); picked != "b" {
 		t.Fatalf("retained key pick=%q", picked)
 	}
-	if picked := scheduler.pick("key-b", "pool", "", candidates, now); picked != "a" {
+	if picked := scheduler.pick("key-b", "pool", nil, candidates, now); picked != "a" {
 		t.Fatalf("pruned key pick=%q", picked)
 	}
 	// Prune both score maps even when repeated weight changes reset Current.
 	for i := 0; i < maxCredentialsPerPool+3; i++ {
-		scheduler.pick("key-a", "weights", "", []SchedulerAuthCandidate{
+		scheduler.pick("key-a", "weights", nil, []SchedulerAuthCandidate{
 			{ID: "a", Attributes: map[string]string{"weight": fmt.Sprint(1 + i%2)}},
 			{ID: fmt.Sprintf("rotating-%d", i)},
 		}, now)
@@ -696,11 +306,11 @@ func TestSubsetSchedulerKeepsAPIKeysAndTemporaryCandidateChangesIndependent(t *t
 	}
 	// Pool eviction must preserve progress for recently used models.
 	scheduler.configure(billing.RoutingConfig{Strategy: "round-robin", SessionAffinityTTL: "1h"}, true)
-	scheduler.pick("key-a", "active", "", candidates, now)
+	scheduler.pick("key-a", "active", nil, candidates, now)
 	for i := 0; i < maxPoolsPerKey; i++ {
-		scheduler.pick("key-a", fmt.Sprintf("pool-%d", i), "", candidates, now.Add(time.Duration(i)*time.Second))
+		scheduler.pick("key-a", fmt.Sprintf("pool-%d", i), nil, candidates, now.Add(time.Duration(i)*time.Second))
 		if i == maxPoolsPerKey-2 {
-			scheduler.pick("key-a", "active", "", candidates, now.Add(time.Duration(i)*time.Second))
+			scheduler.pick("key-a", "active", nil, candidates, now.Add(time.Duration(i)*time.Second))
 		}
 	}
 	if len(scheduler.keys["key-a"]) != maxPoolsPerKey || scheduler.keys["key-a"]["active"] == nil || scheduler.keys["key-a"]["pool-0"] != nil {
@@ -711,8 +321,8 @@ func TestSubsetSchedulerKeepsAPIKeysAndTemporaryCandidateChangesIndependent(t *t
 // Issue #25: route membership is applied before priority, for Codex auth files
 // as well as configured providers. Unavailable candidates are removed by CPA.
 func TestRoutePriorityIssue25(t *testing.T) {
-	a := SchedulerAuthCandidate{ID: "codex-a", Provider: "codex", Priority: 10, Attributes: map[string]string{"source_backend": "file"}}
-	b := SchedulerAuthCandidate{ID: "codex-b", Provider: "codex", Priority: 0, Attributes: map[string]string{"source_backend": "file"}}
+	a := SchedulerAuthCandidate{ID: "codex-a", Priority: 10}
+	b := SchedulerAuthCandidate{ID: "codex-b", Priority: 0}
 	for _, tc := range []struct {
 		name       string
 		allowed    []string
@@ -723,7 +333,7 @@ func TestRoutePriorityIssue25(t *testing.T) {
 		{"only B", []string{b.ID}, []SchedulerAuthCandidate{a, b}, b.ID},
 		{"both preserve host priority", []string{a.ID, b.ID}, []SchedulerAuthCandidate{a, b}, a.ID},
 		{"A disabled or cooling down", []string{a.ID, b.ID}, []SchedulerAuthCandidate{b}, b.ID},
-		{"allowed subset retains priority", []string{a.ID, b.ID}, []SchedulerAuthCandidate{a, b, {ID: "outside", Provider: "codex", Priority: 20}}, a.ID},
+		{"allowed subset retains priority", []string{a.ID, b.ID}, []SchedulerAuthCandidate{a, b, {ID: "outside", Priority: 20}}, a.ID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ids := []string{}
@@ -749,40 +359,41 @@ func TestRoutePriorityIssue25(t *testing.T) {
 func TestSchedulerSessionAffinity(t *testing.T) {
 	var scheduler subsetScheduler
 	scheduler.configure(billing.RoutingConfig{Strategy: "round-robin", SessionAffinity: true, SessionAffinityTTL: "10s"}, true)
-	a := SchedulerAuthCandidate{ID: "a", Priority: 10}
-	b := SchedulerAuthCandidate{ID: "b", Priority: 0}
-	equal := []SchedulerAuthCandidate{a, {ID: "b", Priority: 10}}
+	both := []SchedulerAuthCandidate{{ID: "a"}, {ID: "b"}}
+	preferB := []SchedulerAuthCandidate{{ID: "a"}, {ID: "b", Priority: 10}}
 	now := time.Now()
-	for _, tc := range []struct {
-		name, scope, pool, session string
-		candidates                 []SchedulerAuthCandidate
-		seconds                    int
-		want                       string
+	for _, step := range []struct {
+		name, scope, pool, session, parent string
+		candidates                         []SchedulerAuthCandidate
+		seconds                            int
+		want                               string
 	}{
-		{"cold low priority", "key-a", "pool", "session", []SchedulerAuthCandidate{b}, 0, "b"},
-		{"binding survives higher priority recovery", "key-a", "pool", "session", []SchedulerAuthCandidate{a, b}, 1, "b"},
-		{"new session uses highest priority", "key-a", "pool", "new", []SchedulerAuthCandidate{a, b}, 2, "a"},
-		{"failover", "key-a", "pool", "session", []SchedulerAuthCandidate{a}, 3, "a"},
-		{"new binding retained", "key-a", "pool", "session", []SchedulerAuthCandidate{a, b}, 4, "a"},
-		{"caller isolation", "key-b", "pool", "session", equal, 5, "a"},
-		{"route isolation", "key-a", "another-pool", "session", equal, 5, "a"},
-		{"ttl bind", "key-a", "ttl", "session", equal, 10, "a"},
-		{"missing session rotates normally", "key-a", "ttl", "", equal, 15, "b"},
-		{"ttl refreshed on hit", "key-a", "ttl", "session", equal, 19, "a"},
-		{"anonymous rotation advances", "key-a", "ttl", "", equal, 20, "a"},
-		{"binding outlives original expiry", "key-a", "ttl", "session", equal, 21, "a"},
-		{"idle expiry reselects", "key-a", "ttl", "session", equal, 32, "b"},
+		{"bind parent", "key", "pool", "parent", "", both, 0, "a"},
+		{"inherit before priority", "key", "pool", "fork", "parent", preferB, 1, "a"},
+		{"keep child without parent metadata", "key", "pool", "fork", "", both, 2, "a"},
+		{"inheritance preserves rotation", "key", "pool", "", "", both, 3, "b"},
+		{"child fails over", "key", "pool", "fork", "parent", both[1:], 4, "b"},
+		{"child binding wins after recovery", "key", "pool", "fork", "parent", both, 5, "b"},
+		{"bound child fails over by priority", "key", "pool", "fork", "parent", []SchedulerAuthCandidate{{ID: "a"}, {ID: "c", Priority: 10}}, 6, "c"},
+		{"new child skips unavailable parent", "key", "pool", "agent", "parent", both[1:], 6, "b"},
+		{"parent still bound", "key", "pool", "parent", "", preferB, 7, "a"},
+		{"caller isolation", "other", "pool", "child", "parent", preferB, 8, "b"},
+		{"route isolation", "key", "other", "child", "parent", preferB, 9, "b"},
+		{"parent refreshed on own hit", "key", "pool", "child", "parent", preferB, 16, "a"},
+		{"inheritance did not refresh parent", "key", "pool", "sibling", "parent", preferB, 17, "b"},
+		{"child outlives parent", "key", "pool", "child", "", preferB, 18, "a"},
+		{"idle child expires", "key", "pool", "child", "", preferB, 28, "b"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := scheduler.pick(tc.scope, tc.pool, tc.session, tc.candidates, now.Add(time.Duration(tc.seconds)*time.Second)); got != tc.want {
-				t.Fatalf("picked %q, want %q", got, tc.want)
-			}
-		})
+		metadata := map[string]any{"canonical_session_id": step.session, "parent_session_id": step.parent}
+		got := scheduler.pick(step.scope, step.pool, metadata, step.candidates, now.Add(time.Duration(step.seconds)*time.Second))
+		if got != step.want {
+			t.Fatalf("%s: picked %q, want %q", step.name, got, step.want)
+		}
 	}
-	scheduler.pick("key-b", "pool", "session", equal, now.Add(33*time.Second))
-	scheduler.prune(map[string]struct{}{"key-a": {}})
-	for key := range scheduler.sessions {
-		if key.Scope != "key-a" {
+	scheduler.pick("other", "pool", map[string]any{"canonical_session_id": "session"}, both, now.Add(29*time.Second))
+	scheduler.prune(map[string]struct{}{"key": {}})
+	for key := range scheduler.sessions.byKey {
+		if key.Scope != "key" {
 			t.Fatal("removed caller retained a session binding")
 		}
 	}
@@ -790,6 +401,7 @@ func TestSchedulerSessionAffinity(t *testing.T) {
 
 func TestSchedulerConfigurationUpdatesAndSessionMetadata(t *testing.T) {
 	app, path := newAppWithPriceAndState(t, true)
+	app.SetHostCaller(routingTestHost("a", "b"))
 	candidates := []SchedulerAuthCandidate{{ID: "a"}, {ID: "b"}}
 	if _, err := app.store.SyncKeys([]string{"dummy-scheduler-key"}, false); err != nil {
 		t.Fatal(err)
@@ -826,7 +438,7 @@ func TestSchedulerConfigurationUpdatesAndSessionMetadata(t *testing.T) {
 	if err := reconfigure("rr", "60m", true); err != nil {
 		t.Fatal(err)
 	}
-	if len(app.scheduler.sessions) != 1 {
+	if len(app.scheduler.sessions.byKey) != 1 {
 		t.Fatal("equivalent reconfiguration lost session state")
 	}
 	if err := reconfigure("invalid", "1h", true); err == nil {
@@ -839,10 +451,13 @@ func TestSchedulerConfigurationUpdatesAndSessionMetadata(t *testing.T) {
 		metadata map[string]any
 		want     string
 	}{
-		{map[string]any{"derived_session_id": "session"}, "b"},
+		{map[string]any{"canonical_session_id": "fork", "parent_session_id": "session"}, "a"},
+		{map[string]any{"derived_session_id": "session", "parent_session_id": "fork"}, "b"},
 		{map[string]any{"execution_session_id": "session", "derived_session_id": "session"}, "a"},
 		{map[string]any{"canonical_session_id": "session", "execution_session_id": "other"}, "a"},
 		{map[string]any{"canonical_session_id": false, "derived_session_id": "session"}, "b"},
+		{map[string]any{"canonical_session_id": "child", "parent_session_id": "session"}, "a"},
+		{map[string]any{"parent_session_id": "session"}, "b"},
 	} {
 		req.Options.Metadata = tc.metadata
 		req.Options.Metadata[MetadataCallerScope] = caller
@@ -869,7 +484,7 @@ func TestSchedulerConfigurationUpdatesAndSessionMetadata(t *testing.T) {
 	if err := reconfigure("round-robin", "1h", false); err != nil {
 		t.Fatal(err)
 	}
-	if len(app.scheduler.sessions) != 0 {
+	if len(app.scheduler.sessions.byKey) != 0 {
 		t.Fatal("disabling affinity retained bindings")
 	}
 	if pick() != "a" || pick() != "b" {

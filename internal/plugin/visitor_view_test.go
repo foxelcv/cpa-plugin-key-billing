@@ -63,7 +63,7 @@ func TestVisitorLabelsAgreeWithRequestEvents(t *testing.T) {
 		publishUsageRecord(t, app, UsageRecord{Provider: entry.provider, AuthType: "apikey", AuthID: id, AuthIndex: id, Source: entry.key,
 			APIKey: accountTestKeyA, Model: "gpt-5.5", RequestedAt: app.store.Now().Add(-time.Minute), Detail: UsageDetail{InputTokens: 10, TotalTokens: 10}})
 	}
-	app.SetHostCaller(hostCredentialsCaller(string(mustJSONRaw(t, loaded))))
+	app.SetHostCaller(hostDirectoryCaller(string(mustJSONRaw(t, loaded)), "[]"))
 	callOK(t, app, http.MethodPost, routeCredentialsSync, nil, map[string]any{"credentials": configured}, http.StatusOK, nil)
 	labels := func() (events, providers map[string]bool) {
 		events, providers = map[string]bool{}, map[string]bool{}

@@ -31,6 +31,7 @@ type authFileView struct {
 	Unavailable        bool                         `json:"unavailable"`
 	Priority           int                          `json:"priority"`
 	Weight             *int64                       `json:"weight,omitempty"`
+	WeightEditable     bool                         `json:"weight_editable,omitempty"`
 	InFlight           int                          `json:"in_flight"`
 	QuotaSupported     bool                         `json:"quota_supported"`
 	QuotaReason        string                       `json:"quota_unavailable_reason,omitempty"`
@@ -52,13 +53,15 @@ func (a *App) authFiles(req ManagementRequest, access viewAccess) ManagementResp
 	if err := timeRangeParams(req.Query, &from, &to); err != nil {
 		return viewErrorResponse(access, err)
 	}
+	// Administrators can take weights from CPA's own list instead of one credential read per file.
+	includeWeight := req.Query.Get("include_weight") != "false"
 	if access.APIKey {
 		if hasAdministratorSelector(req.Query) {
 			return viewJSONError(access, http.StatusBadRequest, "invalid", "Invalid auth file identifier")
 		}
-		from = a.visitorAccountFrom(from, to)
+		from, includeWeight = a.visitorAccountFrom(from, to), false
 	}
-	files, errList := a.listAuthFiles(access, from, to)
+	files, errList := a.readAuthFileViews(access, from, to, includeWeight)
 	if errList != nil {
 		if billing.KindOf(errList) == billing.KindInvalid {
 			return viewErrorResponse(access, errList)
@@ -97,7 +100,7 @@ func (a *App) authQuota(req ManagementRequest, access viewAccess) ManagementResp
 	if errSave := a.saveQuotaQuery(*selected, quota); errSave != nil {
 		return viewErrorResponse(access, errSave)
 	}
-	credential := quotaCredential{selected.AuthIndex, authCategory(selected.Type)}
+	credential := quotaCredential{selected.AuthIndex, authCategory(selected.Provider)}
 	quotas, errCurrent := a.currentQuotas(access.usageScope(), []quotaCredential{credential})
 	if errCurrent != nil {
 		return viewErrorResponse(access, errCurrent)
@@ -116,7 +119,7 @@ func (a *App) authFileHistory(req ManagementRequest, access viewAccess) Manageme
 	if selected == nil {
 		return failure
 	}
-	history, err := a.readAuthFileHistory(quotaCredential{selected.AuthIndex, authCategory(selected.Type)}, access.usageScope())
+	history, err := a.readAuthFileHistory(quotaCredential{selected.AuthIndex, authCategory(selected.Provider)}, access.usageScope())
 	if err != nil {
 		return viewErrorResponse(access, err)
 	}
@@ -142,7 +145,7 @@ func (a *App) authQuotaReset(req ManagementRequest, access viewAccess) Managemen
 	if selected == nil {
 		return failure
 	}
-	if category := authCategory(selected.Type); category != "codex" && category != "claude" {
+	if category := authCategory(selected.Provider); category != "codex" && category != "claude" {
 		return viewJSONError(access, http.StatusUnprocessableEntity, "unsupported", "Quota resets are not supported for this auth file type")
 	}
 	name := selected.Name
@@ -164,7 +167,7 @@ func (a *App) resolveQuotaAuthFile(req ManagementRequest, access viewAccess) (*h
 	if selected == nil {
 		return nil, failure
 	}
-	if supported, reason := authQuotaAvailability(*selected, authCategory(selected.Type)); !supported {
+	if supported, reason := authQuotaAvailability(*selected, authCategory(selected.Provider)); !supported {
 		code := "unsupported"
 		if selected.Disabled {
 			code = "disabled"
@@ -188,7 +191,9 @@ func (a *App) resolveAuthFile(req ManagementRequest, access viewAccess) (*hostAu
 		if authIndex == "" || len(authIndex) > 512 {
 			return nil, viewJSONError(access, http.StatusBadRequest, "invalid", "Invalid auth file identifier")
 		}
-		selected, errList = a.findAuthFile(authIndex)
+		if file, found := a.authFile(authIndex); found {
+			selected = &file
+		}
 	}
 	if errList != nil {
 		return nil, viewDetailedError(access, http.StatusBadGateway, "host_unavailable", errList)
@@ -205,14 +210,14 @@ func (a *App) visibleAuthFiles(access viewAccess) ([]hostAuthFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	var decision billing.RoutingDecision
+	var routing billing.RouteRule
 	if access.APIKey {
-		decision = a.store.ResolveRouting(access.Scope, "", "")
+		routing = a.store.Routing(access.Scope)
 	}
-	restricted := decision.RestrictsCredentials()
+	restricted := routing.RestrictsCredentials()
 	return slices.DeleteFunc(files, func(file hostAuthFile) bool {
 		return strings.TrimSpace(file.AuthIndex) == "" || strings.EqualFold(strings.TrimSpace(file.AccountType), "api_key") ||
-			restricted && !routingAllowsAuthFile(file, decision)
+			restricted && !routingAllowsAuthFile(file, routing)
 	}), nil
 }
 
@@ -230,6 +235,11 @@ func (a *App) findVisitorAccount(access viewAccess, accountID string) (*hostAuth
 }
 
 func (a *App) listAuthFiles(access viewAccess, from, to time.Time) ([]authFileView, error) {
+	return a.readAuthFileViews(access, from, to, !access.APIKey)
+}
+
+// Without weights, each view only marks whether its weight is editable. Visitors see neither.
+func (a *App) readAuthFileViews(access viewAccess, from, to time.Time, includeWeight bool) ([]authFileView, error) {
 	files, errList := a.visibleAuthFiles(access)
 	if errList != nil {
 		return nil, errList
@@ -237,7 +247,7 @@ func (a *App) listAuthFiles(access viewAccess, from, to time.Time) ([]authFileVi
 	concurrency := a.store.CredentialConcurrency(access.usageScope())
 	views := make([]authFileView, 0, len(files))
 	for _, file := range files {
-		category := authCategory(file.Type)
+		category := authCategory(file.Provider)
 		quotaSupported, quotaReason := authQuotaAvailability(file, category)
 		view := authFileView{
 			AuthIndex: file.AuthIndex, Name: file.Name, Title: authFileTitle(file), Note: cleanText(file.Note), Category: category,
@@ -246,9 +256,10 @@ func (a *App) listAuthFiles(access viewAccess, from, to time.Time) ([]authFileVi
 			QuotaSupported: quotaSupported, QuotaReason: quotaReason, Revision: authFileRevision(file),
 			QuotaReasonMessage: messages.Literal(quotaReason),
 		}
-		// Reading a weight takes a host call per file, and visitors never see it.
-		if !access.APIKey {
+		if includeWeight {
 			view.Weight = a.authFileWeight(file)
+		} else {
+			view.WeightEditable = authFileWeightEditable(file)
 		}
 		views = append(views, view)
 	}
@@ -307,8 +318,12 @@ func authFileRevision(file hostAuthFile) string {
 	return file.ModTime.UTC().Format(time.RFC3339Nano)
 }
 
+func authFileWeightEditable(file hostAuthFile) bool {
+	return !file.RuntimeOnly && strings.TrimSpace(file.Path) != ""
+}
+
 func (a *App) authFileWeight(file hostAuthFile) *int64 {
-	if file.RuntimeOnly || strings.TrimSpace(file.Path) == "" {
+	if !authFileWeightEditable(file) {
 		return nil
 	}
 	// The list callback omits weight; a failed file read must remain unknown.
@@ -354,17 +369,10 @@ func authCategoryOrder(category string) int {
 	return len(authQuotaProviders)
 }
 
-func (a *App) findAuthFile(authIndex string) (*hostAuthFile, error) {
-	files, err := a.visibleAuthFiles(viewAccess{})
-	if err != nil {
-		return nil, err
-	}
-	for _, file := range files {
-		if file.AuthIndex == authIndex {
-			return &file, nil
-		}
-	}
-	return nil, nil
+// The host has no runtime entry for an index that is not an auth file.
+func (a *App) authFile(authIndex string) (hostAuthFile, bool) {
+	file, err := a.hostAuthRuntime(authIndex)
+	return file, err == nil && file.AccountType != "api_key"
 }
 
 func (a *App) handleQuota(method string, raw []byte) ([]byte, error) {
@@ -372,33 +380,30 @@ func (a *App) handleQuota(method string, raw []byte) ([]byte, error) {
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, err
 	}
-	file, err := a.findAuthFile(strings.TrimSpace(req.AuthIndex))
-	if err != nil {
-		return nil, err
-	}
-	if file == nil || file.AuthIndex == "" {
+	file, found := a.authFile(strings.TrimSpace(req.AuthIndex))
+	if !found {
 		return nil, messages.Errorf("Auth file does not exist")
 	}
 	if req.AuthID != "" && req.AuthID != file.ID {
 		return nil, fmt.Errorf("Credential changed; refresh the credential list")
 	}
-	if req.Provider != "" && !strings.EqualFold(req.Provider, file.Type) {
+	if req.Provider != "" && !strings.EqualFold(req.Provider, file.Provider) {
 		return nil, fmt.Errorf("Credential provider does not match")
 	}
-	if supported, reason := authQuotaAvailability(*file, authCategory(file.Type)); !supported {
+	if supported, reason := authQuotaAvailability(file, authCategory(file.Provider)); !supported {
 		return nil, fmt.Errorf("%s", reason)
 	}
 	if method == MethodQuotaFetch {
-		quota, err := a.fetchAuthQuota(req.HostCallbackID, *file)
+		quota, err := a.fetchAuthQuota(req.HostCallbackID, file)
 		if err != nil {
 			return nil, err
 		}
-		if err := a.saveQuotaQuery(*file, quota); err != nil {
+		if err := a.saveQuotaQuery(file, quota); err != nil {
 			return nil, err
 		}
 		return OKEnvelope(quota.normalized())
 	}
-	cleared, err := a.resetAuthQuota(req.HostCallbackID, *file, newQuotaResetID())
+	cleared, err := a.resetAuthQuota(req.HostCallbackID, file, newQuotaResetID())
 	if err != nil {
 		return nil, err
 	}

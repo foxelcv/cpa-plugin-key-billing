@@ -23,7 +23,9 @@ var (
 
 // Administrators and visitors share handlers, so isolating visitors must not touch a byte of what
 // administrators read. The golden file was recorded before the isolation change; it has no update
-// switch, because regenerating it would accept exactly the regressions it exists to catch.
+// switch, because regenerating it would accept exactly the regressions it exists to catch. Two approved
+// changes were compared field by field and recorded since: the key list lost visitor_history, and
+// request events gained the audio costs, generate, selection_id and measurements of upstream v1.5.6.
 func TestAdminResponsesUnchanged(t *testing.T) {
 	app, databasePath := sharedAccountsApp(t, true)
 	own, other := billing.CallerScope(accountTestKeyA), billing.CallerScope(accountTestKeyB)
@@ -142,8 +144,7 @@ func TestAdminResponsesUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The one approved change since the recording: the key list no longer has visitor_history.
-	want, have := strings.ReplaceAll(string(golden), `"visitor_history":"since_created",`, ""), got.String()
+	want, have := string(golden), got.String()
 	for i := range max(len(want), len(have)) {
 		if i < len(want) && i < len(have) && want[i] == have[i] {
 			continue

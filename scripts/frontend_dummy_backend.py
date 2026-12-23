@@ -8,6 +8,7 @@ import json
 import math
 import random
 import re
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -22,6 +23,7 @@ UI_DIR = ROOT / "internal" / "plugin" / "web"
 UI_INCLUDE = re.compile(r"/\*([a-z0-9-]+\.(?:css|js))\*/")
 API_BASE = "/v0/management/plugins/cpa-key-billing"
 RESOURCE_BASE = "/v0/resource/plugins/cpa-key-billing"
+CONFIG_API_KEYS = "/v8/management/config/api-keys"
 NOW = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
 CALLER_SCOPE_SALT = b"cli-proxy-api:caller-scope:v1\0"
 
@@ -436,6 +438,8 @@ AUTH_FILES = [
         "disabled": False,
         "unavailable": False,
         "priority": 0,
+        "organization_type": "claude_pro",
+        "rate_limit_tier": "default_claude_pro",
         "quota_supported": True,
     },
     {
@@ -459,6 +463,7 @@ AUTH_FILES = [
         "unavailable": False,
         "priority": 0,
         "weight": 1,
+        "requires_sign_in": True,
         "quota_supported": True,
     },
     {
@@ -479,60 +484,70 @@ AUTH_FILES = [
         "disabled": False,
         "unavailable": False,
         "priority": 1,
+        "quota_blocked": True,
         "quota_supported": True,
     },
 ]
 
-# CPA's per-type lists of configured upstream API keys, with the auth index CPA reports for each
-# loaded credential. Keys are synthetic; a disabled compatible provider is not loaded, so it has none.
-AI_PROVIDER_LISTS = {
-    "claude-api-key": [
-        {"api-key": "sk-ant-dummy-claude-0000000001", "auth-index": "ai-demo-claude"},
-        {"api-key": "sk-dummy-deepseek-anthropic-0001", "base-url": "https://api.deepseek.com/anthropic",
-         "priority": 5, "weight": 3, "auth-index": "ai-demo-claude-deepseek"},
+# Auth file fields that only CPA's v8 credential list reports.
+V8_CREDENTIAL_FIELDS = ("organization_type", "rate_limit_tier", "requires_sign_in", "quota_blocked")
+
+# CPA v8's groups of configured upstream API keys, with the auth index CPA injects for each loaded
+# credential. Keys are synthetic; a disabled compatible provider is not loaded, so it has none.
+AI_PROVIDER_GROUPS = {
+    "gemini": [
+        {"name": "gemini-1", "keys": [
+            {"api-key": "AIzaDummyGeminiKey0000000000001", "excluded-models": ["*"], "auth_index": "ai-demo-gemini"}]},
+        # The first key inherits the group's settings; the second overrides them with explicit empty values.
+        {"name": "Gemini Pool", "priority": 7, "excluded-models": ["*"], "keys": [
+            {"api-key": "AIzaDummyGeminiPool000000001001", "auth_index": "ai-demo-gemini-pool-1"},
+            {"api-key": "AIzaDummyGeminiPool000000001002", "priority": 0, "excluded-models": [], "auth_index": "ai-demo-gemini-pool-2"},
+        ]},
     ],
-    "codex-api-key": [
-        {"api-key": "sk-proxy-dummy-codex-relay-7f3a", "base-url": "https://relay.example.com/v1", "prefix": "codex",
-         "priority": 10, "weight": 10, "auth-index": "ai-demo-codex-relay"},
+    "interactions": [],
+    "vertex": [
+        {"name": "Vertex AI", "base-url": "https://aiplatform.googleapis.com",
+         "keys": [{"api-key": "vertex-dummy-key-0000000000001", "auth_index": "ai-demo-vertex"}]},
     ],
-    "gemini-api-key": [
-        {"api-key": "AIzaDummyGeminiKey0000000000001", "excluded-models": ["*"], "auth-index": "ai-demo-gemini"},
+    "codex": [
+        {"name": "Codex Relay", "base-url": "https://relay.example.com/v1", "prefix": "codex", "keys": [
+            {"api-key": "sk-proxy-dummy-codex-relay-7f3a", "priority": 10, "weight": 10, "auth_index": "ai-demo-codex-relay"}]},
     ],
-    "interactions-api-key": [],
-    "vertex-api-key": [
-        {"api-key": "vertex-dummy-key-0000000000001", "base-url": "https://aiplatform.googleapis.com", "auth-index": "ai-demo-vertex"},
+    "claude": [
+        {"name": "Anthropic", "keys": [{"api-key": "sk-ant-dummy-claude-0000000001", "auth_index": "ai-demo-claude"}]},
+        {"name": "DeepSeek", "base-url": "https://api.deepseek.com/anthropic", "priority": 5,
+         "keys": [{"api-key": "sk-dummy-deepseek-anthropic-0001", "weight": 3, "auth_index": "ai-demo-claude-deepseek"}]},
     ],
-    "xai-api-key": [
-        {"api-key": "xai-dummy-key-00000000000000001", "base-url": "https://api.x.ai/v1", "auth-index": "ai-demo-xai"},
+    "xai": [
+        {"name": "xAI", "base-url": "https://api.x.ai/v1",
+         "keys": [{"api-key": "xai-dummy-key-00000000000000001", "auth_index": "ai-demo-xai"}]},
     ],
-    "meta-api-key": [
-        {"api-key": "meta-dummy-key-0000000000000001", "base-url": "https://api.llama.com/compat/v1", "auth-index": "ai-demo-meta"},
+    "meta": [
+        {"name": "Llama API", "base-url": "https://api.llama.com/compat/v1",
+         "keys": [{"api-key": "meta-dummy-key-0000000000000001", "auth_index": "ai-demo-meta"}]},
     ],
     "openai-compatibility": [
         {"name": "openrouter", "base-url": "https://openrouter.ai/api/v1", "priority": 3,
-         "api-key-entries": [{"api-key": "sk-or-v1-dummy-000000000000000001", "weight": 2, "auth-index": "ai-demo-openrouter"}]},
-        {"name": "deepseek", "base-url": "https://api.deepseek.com/v1", "api-key-entries": [
-            {"api-key": "sk-dummy-deepseek-00000000000001", "auth-index": "ai-demo-deepseek-1"},
-            {"api-key": "sk-dummy-deepseek-00000000000002", "weight": 0, "auth-index": "ai-demo-deepseek-2"},
+         "keys": [{"api-key": "sk-or-v1-dummy-000000000000000001", "weight": 2, "auth_index": "ai-demo-openrouter"}]},
+        {"name": "deepseek", "base-url": "https://api.deepseek.com/v1", "keys": [
+            {"api-key": "sk-dummy-deepseek-00000000000001", "auth_index": "ai-demo-deepseek-1"},
+            {"api-key": "sk-dummy-deepseek-00000000000002", "weight": 0, "auth_index": "ai-demo-deepseek-2"},
         ]},
         {"name": "kimi", "base-url": "https://api.moonshot.cn/v1",
-         "api-key-entries": [{"api-key": "sk-dummy-kimi-00000000000000001", "auth-index": "ai-demo-kimi"}]},
+         "keys": [{"api-key": "sk-dummy-kimi-00000000000000001", "auth_index": "ai-demo-kimi"}]},
         {"name": "siliconflow", "base-url": "https://api.siliconflow.cn/v1",
-         "api-key-entries": [{"api-key": "sk-dummy-siliconflow-expired-01", "auth-index": "ai-demo-siliconflow"}]},
+         "keys": [{"api-key": "sk-dummy-siliconflow-expired-01", "auth_index": "ai-demo-siliconflow"}]},
         {"name": "stepfun", "base-url": "https://api.stepfun.ai/v1",
-         "api-key-entries": [{"api-key": "dummy-stepfun-key-000000000001", "auth-index": "ai-demo-stepfun"}]},
-        {"name": "local", "base-url": "http://127.0.0.1:11434/v1", "auth-index": "ai-demo-local"},
+         "keys": [{"api-key": "dummy-stepfun-key-000000000001", "auth_index": "ai-demo-stepfun"}]},
+        {"name": "local", "base-url": "http://127.0.0.1:11434/v1", "keys": [], "auth_index": "ai-demo-local"},
         {"name": "legacy", "base-url": "https://legacy.example.com/v1", "disabled": True,
-         "api-key-entries": [{"api-key": "sk-dummy-legacy-000000000000001"}]},
+         "keys": [{"api-key": "sk-dummy-legacy-000000000000001"}]},
     ],
 }
+AI_PROVIDER_LOCK = threading.Lock()
 
-# CPA v8 names every group of keys; each entry above forms its own group, as in a migrated legacy configuration.
-# The page reads OpenAI-compatible provider names from the v0 lists.
-AI_PROVIDER_GROUP_NAMES = {
-    "ai-demo-claude": "Anthropic", "ai-demo-claude-deepseek": "DeepSeek", "ai-demo-codex-relay": "Codex Relay",
-    "ai-demo-gemini": "gemini-1", "ai-demo-vertex": "Vertex AI", "ai-demo-xai": "xAI", "ai-demo-meta": "Llama API",
-}
+# The provider type behind each of CPA's flat v0 lists.
+AI_PROVIDER_LISTS = {kind if kind == "openai-compatibility" else kind + "-api-key": kind for kind in AI_PROVIDER_GROUPS}
 
 # Balance responses of the upstreams the page queries, keyed by the request URL.
 AI_BALANCE_RESPONSES = {
@@ -551,26 +566,47 @@ def runtime_credential_ref(auth_index):
     return "sha256:" + hashlib.sha256(("cpa-key-billing:credential:v1\0config:" + auth_index).encode()).hexdigest()
 
 
-def ai_provider_credentials():
-    for field, entries in AI_PROVIDER_LISTS.items():
-        for entry in entries:
-            for credential in entry.get("api-key-entries") or [entry]:
-                if credential.get("auth-index"):
-                    yield credential
+def ai_provider_credentials(groups):
+    """Yields each credential's identity and the key, or keyless group, that holds its auth index."""
+    for group in groups:
+        for entry in group["keys"] or [group]:
+            fields = {**group, **entry}
+            yield json.dumps([fields.get(name) for name in ("base-url", "api-key", "proxy-url")]), entry
 
 
-def ai_provider_groups():
-    return {field.removesuffix("-api-key"): [
-        {"name": AI_PROVIDER_GROUP_NAMES[entry["auth-index"]], "keys": [{"api-key": entry["api-key"], "auth_index": entry["auth-index"]}]}
-        for entry in entries] for field, entries in AI_PROVIDER_LISTS.items() if field != "openai-compatibility"}
+def complete_provider_groups(groups):
+    """Tells whether a written body lists whole groups, each with its keys and without runtime fields."""
+    return isinstance(groups, list) and all(
+        isinstance(group, dict) and isinstance(group.get("keys"), list)
+        and all(isinstance(entry, dict) for entry in group["keys"])
+        and not any("auth_index" in entry for entry in [group, *group["keys"]])
+        for group in groups)
 
 
-def without_auth_indexes(value):
-    if isinstance(value, list):
-        return [without_auth_indexes(item) for item in value]
-    if isinstance(value, dict):
-        return {key: without_auth_indexes(item) for key, item in value.items() if key != "auth-index"}
-    return value
+def restore_auth_indexes(groups, previous):
+    """Gives written groups, which carry no runtime fields, the auth indexes of the credentials they keep."""
+    indexes = {}
+    for identity, entry in ai_provider_credentials(previous):
+        if "auth_index" in entry:
+            indexes.setdefault(identity, []).append(entry["auth_index"])
+    for identity, entry in ai_provider_credentials(groups):
+        if indexes.get(identity):
+            entry["auth_index"] = indexes[identity].pop(0)
+
+
+def ai_provider_list(kind):
+    """Flattens groups into CPA's v0 list: one unnamed entry per key, except that compatible providers stay whole."""
+    def v0_entry(fields, *omitted):
+        return {"auth-index" if name == "auth_index" else name: value for name, value in fields.items() if name not in omitted}
+
+    groups = AI_PROVIDER_GROUPS[kind]
+    if kind == "openai-compatibility":
+        return [{**v0_entry(group, "keys"), "api-key-entries": [v0_entry(key) for key in group["keys"]]} for group in groups]
+    return [v0_entry({**group, **key}, "name", "keys") for group in groups for key in group["keys"]]
+
+
+def strong_etag(payload):
+    return '"' + hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode()).hexdigest() + '"'
 
 
 AUTH_FILE_CREDENTIAL_REFS = {
@@ -600,7 +636,7 @@ def auth_file_views(files, query, scope=""):
     views = []
     for index, item in enumerate(files):
         rows = [entry for entry in entries if entry["auth_index"] == item["auth_index"]]
-        view = {field: value for field, value in item.items() if field not in ("id_token", "email")}
+        view = {field: value for field, value in item.items() if field not in ("id_token", "email", *V8_CREDENTIAL_FIELDS)}
         view["weight"] = item.get("weight", 1)
         view["title"] = item.get("email") or item["name"].removesuffix(".json")
         view["usage"] = credential_usage(rows)
@@ -1145,27 +1181,37 @@ PRICES = [
 ]
 
 def make_cost(uncached, cache_read, cache_write, output, rates, tiered=False, long_context=False,
-              multiplier=1, currency="USD", *, image_tokens=None, cache_ttl=None):
+              multiplier=1, currency="USD", *, image_tokens=None, audio_tokens=None, cache_ttl=None):
     input_price, read_price, write_price, output_price = (rate * multiplier for rate in rates)
     image_input, image_read, image_output = image_tokens or (0, 0, 0)
+    audio_input, audio_read, audio_output = audio_tokens or (0, 0, 0)
     five, hour = cache_ttl or (0, 0)
     image_input_price, image_read_price, image_output_price = (rate * multiplier for rate in (8, 2, 30))
+    audio_input_price, audio_read_price, audio_output_price = (rate * multiplier for rate in (40, 10, 80))
     parts = {
-        "uncached_input": ((uncached - image_input) * input_price + image_input * image_input_price) / 1_000_000,
-        "cache_read": ((cache_read - image_read) * read_price + image_read * image_read_price) / 1_000_000,
+        "uncached_input": ((uncached - image_input - audio_input) * input_price + image_input * image_input_price + audio_input * audio_input_price) / 1_000_000,
+        "cache_read": ((cache_read - image_read - audio_read) * read_price + image_read * image_read_price + audio_read * audio_read_price) / 1_000_000,
         "cache_write": ((cache_write - hour) * write_price + hour * write_price * 1.6) / 1_000_000,
-        "output": ((output - image_output) * output_price + image_output * image_output_price) / 1_000_000,
+        "output": ((output - image_output - audio_output) * output_price + image_output * image_output_price + audio_output * audio_output_price) / 1_000_000,
     }
     details = {}
-    if image_tokens is not None:
-        for name, count, rate in (
+    for reported, items in (
+        (image_tokens, (
             ("image_input", image_input, image_input_price),
             ("image_cache_read", image_read, image_read_price),
             ("image_output", image_output, image_output_price),
-        ):
-            details[name + "_tokens"] = count
-            details[name] = count * rate / 1_000_000
-            details["applied_" + name + "_per_1m"] = rate
+        )),
+        (audio_tokens, (
+            ("audio_input", audio_input, audio_input_price),
+            ("audio_cache_read", audio_read, audio_read_price),
+            ("audio_output", audio_output, audio_output_price),
+        )),
+    ):
+        if reported is not None:
+            for name, count, rate in items:
+                details[name + "_tokens"] = count
+                details[name] = count * rate / 1_000_000
+                details["applied_" + name + "_per_1m"] = rate
     if cache_ttl is not None:
         details.update(cache_write_5m_tokens=five, cache_write_1h_tokens=hour,
                        cache_write_1h=hour * write_price * 1.6 / 1_000_000,
@@ -1214,6 +1260,7 @@ def event_sample(
     auth_index="",
     currency="USD",
     image_tokens=None,
+    audio_tokens=None,
     cache_ttl=None,
 ):
     uncached, cache_read, cache_write, output = tokens
@@ -1248,6 +1295,7 @@ def event_sample(
             multiplier if not failed else 1,
             currency,
             image_tokens=image_tokens,
+            audio_tokens=audio_tokens,
             cache_ttl=cache_ttl,
         ),
         "reasoning_tokens": 0 if failed else reasoning_tokens,
@@ -1257,7 +1305,7 @@ def event_sample(
 # Numeric usage and timing values are sampled from a real export. All identities
 # below are synthetic and intentionally unrelated to the source records.
 SUCCESS_EVENT_SAMPLES = [
-    event_sample(0, "codex · dev-team@example.com", "codex", "gpt-image-2", "CodexExecutor", "", "auto", 43679, 43476, 0, (80, 0, 0, 1056), (5, 1.25, 5, 30), image_tokens=(50, 0, 1056), auth_index="auth-demo-codex-plus"),
+    event_sample(0, "codex · dev-team@example.com", "codex", "gpt-image-2", "CodexExecutor", "", "auto", 43679, 43476, 0, (100, 40, 0, 1200), (5, 1.25, 5, 30), image_tokens=(50, 10, 1056), audio_tokens=(20, 15, 100), auth_index="auth-demo-codex-plus"),
     event_sample(0, "codex · dev-team@example.com", "codex", "gpt-image-2", "CodexExecutor", "", "auto", 3000, 2000, 0, (80, 40, 0, 50), (5, 1.25, 5, 30), image_tokens=(40, 30, 50), auth_index="auth-demo-codex-plus"),
     event_sample(0, "codex · dev-team@example.com", "codex", "gpt-image-2", "CodexExecutor", "", "auto", 3000, 2000, 0, (80, 0, 0, 50), (5, 1.25, 5, 30), image_tokens=(0, 0, 50), auth_index="auth-demo-codex-plus"),
     event_sample(0, "claude · platform@example.com", "claude", "claude-sonnet-5-5", "ClaudeExecutor", "", "auto", 2000, 500, 0, (80, 32, 16, 8), (3, .3, 3.75, 15), cache_ttl=(16, 0), auth_index="auth-demo-claude"),
@@ -1300,9 +1348,21 @@ UNBOUND_EVENT_SAMPLES = [
     event_sample(9, "Codex Relay · sk-pro…7f3a", "codex", "gpt-5.5", "CodexWebsocketsExecutor", "high", "auto", 7288, 4130, 188, (8502, 45440, 0, 309), (5, 0.5, 5, 30), auth_index="ai-demo-codex-relay"),
 ]
 
+NON_GENERATING_EVENT_SAMPLES = [
+    {
+        **event_sample(0, "codex · dev-team@example.com", "codex", "gpt-5.6-sol", "CodexWebsocketsExecutor", "high", "auto", 640, 0, 0, (2048, 0, 0, 0), (4, 0.4, 5, 20), auth_index="auth-demo-codex-plus"),
+        "at": iso(NOW - timedelta(minutes=5)),
+        "endpoint": "/v1/responses", "transport": "websocket", "stream": True,
+        "execution": {"generate": False},
+    },
+]
+
 # ERRORS address events by position; add new samples at the end.
 EVENT_SAMPLES = (SUCCESS_EVENT_SAMPLES * 2 + FAILURE_EVENT_SAMPLES + UNASSIGNED_EVENT_SAMPLES + ANTIGRAVITY_EVENT_SAMPLES
-                 + UNBOUND_EVENT_SAMPLES)
+                 + UNBOUND_EVENT_SAMPLES + NON_GENERATING_EVENT_SAMPLES)
+
+# Execution fields that only the administrator's event list reports.
+ADMIN_EXECUTION_FIELDS = {"generate", "selection_id", "measurements"}
 
 
 def make_request_events():
@@ -1328,14 +1388,26 @@ def make_request_events():
         },
         {"endpoint": "/v1/responses", "transport": "http"},
     ]
+    # The empty variant stands for events recorded before CPA reported these fields.
+    execution_variants = [
+        {"generate": True, "measurements": [
+            {"name": "demo:credits", "value": 0.25, "unit": "credits"}, {"name": "demo:seconds", "value": 0, "unit": "s"}]},
+        {"generate": True},
+        {"generate": True, "measurements": [{"name": "demo:credit-adjustment", "value": -1.5, "unit": "credits"}]},
+        {},
+    ]
     for index, sample in enumerate(EVENT_SAMPLES):
         key = {"scope": "", "preview": "", "label": ""} if sample["key_index"] is None else KEYS[sample["key_index"]]
+        execution = {**execution_variants[index % len(execution_variants)], **sample.get("execution", {})}
+        if execution:
+            execution["selection_id"] = f"00000000-0000-4000-8000-{index + 1:012d}"
         entries.append({
             "id": str(index + 1),
             "at": iso(NOW - timedelta(hours=index * 22, minutes=(index % 4) * 11)),
             "scope": key["scope"],
             "preview": key["preview"],
             "label": key["label"],
+            **request_variants[index % len(request_variants)],
             **{name: value for name, value in sample.items() if name != "key_index"},
             "execution": {
                 "request_id": f"dummy-execution-{index + 1}",
@@ -1344,8 +1416,8 @@ def make_request_events():
                 "parent_session_id": session_id if index % 2 else "",
                 "access_provider": "config-inline",
                 "is_native_key": True,
+                **execution,
             },
-            **request_variants[index % len(request_variants)],
         })
     return entries
 
@@ -1583,7 +1655,10 @@ def visitor_credential_label(scope, label):
 
 
 def visitor_event(scope, entry):
-    return {**pick(entry, VISITOR_EVENT_FIELDS), "credential": visitor_credential_label(scope, entry["credential"])}
+    event = {**pick(entry, VISITOR_EVENT_FIELDS), "credential": visitor_credential_label(scope, entry["credential"])}
+    if "execution" in event:
+        event["execution"] = {key: value for key, value in event["execution"].items() if key not in ADMIN_EXECUTION_FIELDS}
+    return event
 
 
 def visitor_model_rows(scope, auth_index, query):
@@ -1666,19 +1741,18 @@ def preview_key(value):
 
 def demo_config_credentials():
     """Stands in for the provider keys that an administrator's page syncs, until one has."""
-    for field, entries in AI_PROVIDER_LISTS.items():
-        kind = field.removesuffix("-api-key")
-        for entry in entries:
-            compatible = field == "openai-compatibility"
-            name = entry["name"] if compatible else AI_PROVIDER_GROUP_NAMES[entry["auth-index"]]
-            for credential in entry.get("api-key-entries") or [entry]:
-                auth_index = credential.get("auth-index", "")
+    for kind, groups in AI_PROVIDER_GROUPS.items():
+        compatible = kind == "openai-compatibility"
+        for group in groups:
+            name = group["name"]
+            for credential in group["keys"] or [group]:
+                auth_index = credential.get("auth_index", "")
+                excluded = credential.get("excluded-models", group.get("excluded-models", []))
                 yield {
-                    "ref": runtime_credential_ref(auth_index), "auth_index": auth_index, "name": name,
-                    "type": field if compatible else kind,
+                    "ref": runtime_credential_ref(auth_index), "auth_index": auth_index, "name": name, "type": kind,
                     "provider": "openai-compatible-" + name if compatible else kind,
                     "key_preview": preview_key(credential.get("api-key", "")),
-                    "disabled": entry.get("disabled", False) or "*" in entry.get("excluded-models", []),
+                    "disabled": group.get("disabled", False) or "*" in excluded,
                     "balance": {"fetched_at": iso(NOW), "balances": [{"amount": 37.07, "currency": "CNY"}]} if name == "deepseek" else None,
                 }
 
@@ -1835,7 +1909,7 @@ PLUGIN_LOGS = [
 
 def seed_paginated_history():
     """Provide multiple real pages of synthetic history in the default preview."""
-    event_samples = list(REQUEST_EVENTS)
+    event_samples = sorted(REQUEST_EVENTS, key=lambda entry: entry["at"], reverse=True)
     error_samples = {entry["id"]: entry for entry in ERRORS}
     log_samples = list(PLUGIN_LOGS)
     REQUEST_EVENTS.clear()
@@ -2176,6 +2250,14 @@ PRICES.extend([
         "model_id": "gpt-image-2.5", "image_input_per_1m": 8, "image_cache_read_per_1m": 2, "image_output_per_1m": 30, "lab": OPENAI_LAB, "source": "builtin", "currency": "USD",
         "input_per_1m": 5, "output_per_1m": 30, "cache_read_per_1m": 1.25, "in_models": True,
     },
+    {
+        "model_id": "gpt-audio-2", "audio_input_per_1m": 40, "audio_cache_read_per_1m": 10, "audio_output_per_1m": 80, "lab": OPENAI_LAB, "source": "custom", "currency": "USD",
+        "input_per_1m": 2.5, "output_per_1m": 10, "cache_read_per_1m": 1.25, "in_models": True,
+    },
+    {
+        "model_id": "demo-audio-reference", "audio_input_per_1m": 1, "audio_output_per_1m": 12, "lab": GOOGLE_LAB, "source": "reference", "currency": "USD",
+        "input_per_1m": 0.5, "output_per_1m": 3, "cache_read_per_1m": 0.05, "in_models": True,
+    },
 ])
 REFERENCE_PRICES = {
     price["model_id"]: dict(price)
@@ -2264,11 +2346,16 @@ def payload_for(path, query):
                    and (not before or entry["id"] < before)]
         return {"entries": entries[:limit], "level_counts": counts,
                 "next_before_id": entries[limit - 1]["id"] if len(entries) > limit else 0}
-    if path == "/v0/management/auth-files":
-        return {"files": [{field: item[field] for field in ("auth_index", "weight", "id_token") if field in item}
-                          for item in AUTH_FILES]}
+    if path in ("/v0/management/auth-files", "/v8/management/credentials"):
+        fields = ("auth_index", "id_token", "weight", *(V8_CREDENTIAL_FIELDS if path.startswith("/v8/") else ()))
+        return {"files": [{field: item[field] for field in fields if field in item} for item in AUTH_FILES]}
     if path == f"{API_BASE}/auth-files":
-        return {"files": auth_file_views(AUTH_FILES, query)}
+        files = auth_file_views(AUTH_FILES, query)
+        if query.get("include_weight") == ["false"]:
+            for view in files:
+                del view["weight"]
+                view["weight_editable"] = True
+        return {"files": files}
     if path == f"{API_BASE}/auth-files/quota":
         return auth_file_quota(query)
     if path == f"{API_BASE}/auth-files/history":
@@ -2282,20 +2369,18 @@ def payload_for(path, query):
         return {"model": CREDENTIAL_TEST_MODELS.get(auth_index, ""), "models": served_models(auth_index)}
     if path.startswith("/v0/management/") and path.removeprefix("/v0/management/") in AI_PROVIDER_LISTS:
         field = path.removeprefix("/v0/management/")
-        return {field: AI_PROVIDER_LISTS[field]}
-    if path == "/v8/management/config/api-keys":
-        return ai_provider_groups()
+        return {field: ai_provider_list(AI_PROVIDER_LISTS[field])}
+    if path == CONFIG_API_KEYS:
+        return dict(AI_PROVIDER_GROUPS)
     if path == f"{API_BASE}/prices/reference":
         term = query.get("q", [""])[0].lower()
         return {"prices": [
             {**price, "provider_id": "demo", "model_id": model, "is_canonical": True}
             for model, price in REFERENCE_PRICES.items() if term in model.lower()
         ]}
-    if path in {"/v0/management/config", "/v0/management/api-keys"}:
-        config = {"api-keys": [api_key for api_key in LIVE_API_KEYS if api_key not in REMOVED_API_KEYS]}
-        if path == "/v0/management/config":
-            config.update(without_auth_indexes(AI_PROVIDER_LISTS))
-        return config
+    if path in ("/v0/management/api-keys", "/v8/management/config/access/api-keys"):
+        keys = [api_key for api_key in LIVE_API_KEYS if api_key not in REMOVED_API_KEYS]
+        return {"api-keys": keys} if path.startswith("/v0/") else keys
     if path == "/v1/models":
         return {"data": [{"id": row["model_id"]} for row in PRICES if row.get("in_models")] + [
             {"id": "codex/deepseek-v4-flash-vision-exp"},
@@ -2321,7 +2406,14 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(encoded)
 
-    def send_json(self, status, payload):
+    def refuse_unproxied(self, path):
+        """Answers 404 to v8 routes under CPAMP, which forwards only v0."""
+        refused = self.host_mode == "cpamp" and path.startswith("/v8/")
+        if refused:
+            self.send_json(404, {"error": {"message": "dummy backend: route not found"}})
+        return refused
+
+    def send_json(self, status, payload, etag=""):
         if 200 <= status < 300 and getattr(self, "mutation_view", None) is not None:
             path = urlparse(self.path).path
             view = {}
@@ -2342,6 +2434,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        if etag:
+            self.send_header("ETag", etag)
         self.end_headers()
         self.wfile.write(body)
 
@@ -2354,6 +2448,8 @@ class Handler(BaseHTTPRequestHandler):
     def send_view(self):
         self.mutation_view = None
         parsed = urlparse(self.path)
+        if self.refuse_unproxied(parsed.path):
+            return
         # Repeated parameters may be empty, as distribution rows name the unassigned key.
         query = parse_qs(parsed.query, keep_blank_values=True)
         if parsed.path == "/favicon.ico":
@@ -2447,7 +2543,7 @@ class Handler(BaseHTTPRequestHandler):
         if payload is None:
             self.send_json(404, {"error": {"message": "dummy backend: route not found"}})
             return
-        self.send_json(200, payload)
+        self.send_json(200, payload, strong_etag(payload) if parsed.path == CONFIG_API_KEYS else "")
 
     def do_POST(self):
         self.handle_mutation()
@@ -2515,16 +2611,19 @@ class Handler(BaseHTTPRequestHandler):
         request_body = b""
         if length:
             request_body = self.rfile.read(length)
+        if self.refuse_unproxied(parsed.path):
+            return
         if parse_qs(parsed.query).get("view") == ["1"]:
             self.mutation_view = json.loads(request_body or b"{}")
             request_body = json.dumps(self.mutation_view.get("data") or {}).encode()
         route = self.command, parsed.path
         if route == ("POST", f"{API_BASE}/auth-files/quota/reset"):
             self.reset_auth_quota(parse_qs(parsed.query, keep_blank_values=True), AUTH_FILES)
-        elif route == ("POST", "/v0/management/api-call"):
+        elif route in {("POST", "/v0/management/api-call"), ("POST", "/v8/management/requests/api-call")}:
             body = json.loads(request_body or b"{}")
-            credential = next((item for item in ai_provider_credentials() if item["auth-index"] == body.get("auth_index")), None)
-            if credential is None:
+            loaded = {entry["auth_index"] for groups in AI_PROVIDER_GROUPS.values()
+                      for _, entry in ai_provider_credentials(groups) if "auth_index" in entry}
+            if body.get("auth_index") not in loaded:
                 self.send_json(400, {"error": "auth credential not found for auth_index"})
                 return
             if body.get("header", {}).get("Authorization") != "Bearer $TOKEN$":
@@ -2533,28 +2632,46 @@ class Handler(BaseHTTPRequestHandler):
             status, upstream = AI_BALANCE_RESPONSES.get(body.get("url"), (404, {"error": {"message": "Not Found"}}))
             self.send_json(200, {"status_code": status, "header": {"Content-Type": ["application/json"]}, "body": json.dumps(upstream)})
         elif self.command == "PATCH" and parsed.path.removeprefix("/v0/management/") in AI_PROVIDER_LISTS:
-            field = parsed.path.removeprefix("/v0/management/")
+            kind = AI_PROVIDER_LISTS[parsed.path.removeprefix("/v0/management/")]
+            compatible = kind == "openai-compatibility"
             body = json.loads(request_body or b"{}")
-            entries = AI_PROVIDER_LISTS[field]
+            groups = AI_PROVIDER_GROUPS[kind]
+            entries = groups if compatible else [key for group in groups for key in group["keys"]]
             index = body.get("index")
             value = body.get("value")
             if not isinstance(index, int) or not 0 <= index < len(entries) or not isinstance(value, dict):
                 self.send_json(400, {"error": "invalid provider patch"})
                 return
-            allowed = {"disabled", "priority", "api-key-entries"} if field == "openai-compatibility" else {"excluded-models", "priority", "weight"}
+            allowed = {"disabled", "priority", "api-key-entries"} if compatible else {"excluded-models", "priority", "weight"}
             if not value or not set(value) <= allowed:
                 self.send_json(400, {"error": "dummy backend: unsupported provider patch"})
                 return
             if "api-key-entries" in value:
-                previous = {(item.get("api-key"), item.get("proxy-url")): item.get("auth-index")
-                            for item in entries[index].get("api-key-entries", [])}
-                for item in value["api-key-entries"]:
-                    auth_index = previous.get((item.get("api-key"), item.get("proxy-url")))
-                    if auth_index:
-                        item["auth-index"] = auth_index
+                value["keys"] = [{name: field for name, field in item.items() if name != "auth-index"}
+                                 for item in value.pop("api-key-entries")]
+                restore_auth_indexes([{**entries[index], **value}], [entries[index]])
             entries[index].update(value)
             self.send_json(200, {"status": "ok"})
-        elif route == ("PATCH", "/v0/management/auth-files/fields"):
+        elif self.command == "PUT" and parsed.path.removeprefix(CONFIG_API_KEYS + "/") in AI_PROVIDER_GROUPS:
+            kind = parsed.path.removeprefix(CONFIG_API_KEYS + "/")
+            try:
+                groups = json.loads(request_body)
+            except ValueError:
+                groups = None
+            if not complete_provider_groups(groups):
+                self.send_json(400, {"error": {"message": "dummy backend: expected the complete groups without auth_index"}})
+                return
+            with AI_PROVIDER_LOCK:
+                current = self.headers.get("If-Match") in (None, "*", strong_etag(AI_PROVIDER_GROUPS))
+                if current:
+                    restore_auth_indexes(groups, AI_PROVIDER_GROUPS[kind])
+                    AI_PROVIDER_GROUPS[kind] = groups
+                etag = strong_etag(AI_PROVIDER_GROUPS)
+            if current:
+                self.send_json(200, {"status": "ok"}, etag)
+            else:
+                self.send_json(412, {"error": {"message": "dummy backend: configuration changed"}}, etag)
+        elif route in {("PATCH", "/v0/management/auth-files/fields"), ("PATCH", "/v8/management/credentials/fields")}:
             body = json.loads(request_body or b"{}")
             item = next((item for item in AUTH_FILES if item["name"] == body.get("name")), None)
             if item is None:
@@ -2562,7 +2679,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             item.update({field: body[field] for field in ("note", "priority", "weight") if field in body})
             self.send_json(200, {"status": "ok"})
-        elif route == ("PATCH", "/v0/management/auth-files/status"):
+        elif route in {("PATCH", "/v0/management/auth-files/status"), ("PATCH", "/v8/management/credentials/status")}:
             body = json.loads(request_body or b"{}")
             item = next((item for item in AUTH_FILES if item["name"] == body.get("name")), None)
             if item is None:
@@ -2596,6 +2713,7 @@ class Handler(BaseHTTPRequestHandler):
                 row = {"in_models": False}
                 PRICES.append(row)
             row.update(body)
+            row["long_context"] = body.get("long_context")
             row["source"] = "custom"
             self.send_json(200, {"price": row})
         elif route == ("DELETE", f"{API_BASE}/prices"):
@@ -2607,10 +2725,13 @@ class Handler(BaseHTTPRequestHandler):
             if not row["in_models"]:
                 PRICES.remove(row)
             else:
-                row.update(REFERENCE_PRICES.get(model) or {
+                row.update({
                     "source": "none", "input_per_1m": 0, "output_per_1m": 0,
                     "cache_read_per_1m": None, "cache_write_per_1m": None,
+                    "image_input_per_1m": None, "image_cache_read_per_1m": None, "image_output_per_1m": None,
+                    "audio_input_per_1m": None, "audio_cache_read_per_1m": None, "audio_output_per_1m": None,
                     "long_context": None,
+                    **REFERENCE_PRICES.get(model, {}),
                 })
             self.send_json(200, {"deleted": model})
         elif route in {("POST", f"{API_BASE}/keys/reset"), ("POST", f"{API_BASE}/plans/reset")}:
@@ -2842,7 +2963,7 @@ def main():
         "--host",
         choices=("standalone", "cpamc", "cpamp"),
         default="standalone",
-        help="Wrap the plugin UI in a lightweight CPAMC or CPAMP host shell.",
+        help="Wrap the plugin UI in a lightweight CPAMC or CPAMP host shell; like CPAMP, the latter serves no v8 routes.",
     )
     parser.add_argument(
         "--theme",

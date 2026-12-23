@@ -934,6 +934,7 @@ dialog.visitor-panel::backdrop { background: rgb(0 0 0 / 0.28); backdrop-filter:
     text-align: left;
   }
   .visitor-price-table tr > td:first-child { grid-column: 1 / -1; }
+  .visitor-price-table .modality-pair { flex-wrap: wrap; justify-content: flex-start; row-gap: 2px; }
   .visitor-account .visitor-cell { padding-inline: 11px; }
   .visitor-quota-foot > .tag { padding: 2px 5px; }
   .visitor-quota-foot > .tag > .lucide-icon { display: none; }

@@ -22,6 +22,7 @@ const (
 	fixtureOtherTokens  = 7654321
 	fixtureRelayKey     = "sk-relay-dummy-upstream-key-9f3e"
 	fixtureDeniedKey    = "sk-denied-dummy-upstream-key-7c1d"
+	fixtureSelectionID  = "0f0e0d0c-0b0a-4908-8706-050403020100"
 	fixtureResetID      = "00112233-4455-4677-8899-aabbccddeeff"
 	fixtureSharedIndex  = "marker-index-shared"
 	fixtureOffIndex     = "marker-index-off"
@@ -42,6 +43,14 @@ func setStoreClock(app *App, now time.Time) {
 	reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem().Set(reflect.ValueOf(func() time.Time { return now }))
 }
 
+const fixtureAuthFiles = `[
+	{"id":"auth-shared","auth_index":"marker-index-shared","name":"shared@example.com.json","type":"codex","provider":"codex","source":"file","path":"/dummy/shared.json",
+	"email":"shared@example.com","note":"marker-note-auth","priority":77,"status":"active","modtime":"2026-03-01T00:00:00Z"},
+	{"id":"auth-off","auth_index":"marker-index-off","name":"off.json","type":"claude","provider":"claude","source":"file","path":"/dummy/off.json","status":"disabled","disabled":true},
+	{"id":"auth-cool","auth_index":"marker-index-cool","name":"cool.json","type":"claude","provider":"claude","source":"file","path":"/dummy/cool.json","status":"cooldown","unavailable":true},
+	{"id":"auth-denied","auth_index":"marker-index-denied","name":"marker-denied.json","type":"xai","provider":"xai","source":"file","path":"/dummy/denied.json","status":"active"},
+	{"id":"auth-key","auth_index":"marker-index-key","name":"marker-key.json","type":"xai","provider":"xai","account_type":"api_key","source":"file","path":"/dummy/key.json"}]`
+
 func fixtureHost(t *testing.T) HostCaller {
 	return func(method string, payload any) (json.RawMessage, error) {
 		switch method {
@@ -49,15 +58,14 @@ func fixtureHost(t *testing.T) HostCaller {
 			return json.RawMessage(`{"credentials":[
 				{"id":"cfg-relay","auth_index":"marker-index-relay","provider":"openai-compatible-relay","models":["gpt-5.5"]},
 				{"id":"cfg-keyless","auth_index":"marker-index-keyless","provider":"codex","models":["gpt-5.5"]},
-				{"id":"cfg-denied","auth_index":"marker-index-cfg-denied","provider":"claude","models":["claude-opus-4-1"]}]}`), nil
-		case hostAuthList:
-			return json.RawMessage(`{"files":[
-				{"id":"auth-shared","auth_index":"marker-index-shared","name":"shared@example.com.json","type":"codex","provider":"codex","source":"file","path":"/dummy/shared.json",
-					"email":"shared@example.com","note":"marker-note-auth","priority":77,"status":"active","modtime":"2026-03-01T00:00:00Z"},
-				{"id":"auth-off","auth_index":"marker-index-off","name":"off.json","type":"claude","provider":"claude","source":"file","path":"/dummy/off.json","status":"disabled","disabled":true},
-				{"id":"auth-cool","auth_index":"marker-index-cool","name":"cool.json","type":"claude","provider":"claude","source":"file","path":"/dummy/cool.json","status":"cooldown","unavailable":true},
-				{"id":"auth-denied","auth_index":"marker-index-denied","name":"marker-denied.json","type":"xai","provider":"xai","source":"file","path":"/dummy/denied.json","status":"active"},
-				{"id":"auth-key","auth_index":"marker-index-key","name":"marker-key.json","type":"xai","account_type":"api_key","source":"file","path":"/dummy/key.json"}]}`), nil
+				{"id":"cfg-denied","auth_index":"marker-index-cfg-denied","provider":"claude","models":["claude-opus-4-1"]},
+				{"id":"auth-shared","auth_index":"marker-index-shared","provider":"codex","models":["gpt-5.5","gpt-5.6"]},
+				{"id":"auth-off","auth_index":"marker-index-off","provider":"claude"},
+				{"id":"auth-cool","auth_index":"marker-index-cool","provider":"claude","models":["claude-opus-4-1"]},
+				{"id":"auth-denied","auth_index":"marker-index-denied","provider":"xai","models":["marker-model-b"]},
+				{"id":"auth-key","auth_index":"marker-index-key","provider":"xai"}]}`), nil
+		case hostAuthList, hostAuthGetRuntime:
+			return authFileHost(fixtureAuthFiles)(method, payload)
 		case hostAuthGet:
 			return json.RawMessage(`{"json":{"access_token":"dummy-upstream-token","weight":88}}`), nil
 		case hostRoutingResetCooldown:
@@ -166,10 +174,12 @@ func sharedAccountsApp(t *testing.T, maskEmails bool) (*App, string) {
 			{Provider: "openai-compatible-relay", ExecutorType: "OpenAICompatExecutor", AuthType: "apikey", AuthID: "cfg-relay", AuthIndex: fixtureRelayIndex,
 				Source: fixtureRelayKey, Failed: true, Failure: UsageFailure{StatusCode: 502, Body: `{"error":{"message":"bad gateway","type":"upstream_error"}}`}},
 		} {
-			record.APIKey, record.Model, record.Alias, record.SessionID, record.Generate = key, model, model, session, true
+			record.APIKey, record.Model, record.Alias, record.SessionID, record.Generate = key, model, model, session, json.RawMessage("true")
 			record.RequestedAt, record.Latency = fixtureNow.Add(-ago), 2*time.Second
+			record.SelectionID = json.RawMessage(`"` + fixtureSelectionID + `"`)
 			if !record.Failed {
 				record.Detail = usage
+				record.Detail.Measurements = json.RawMessage(`[{"name":"marker:credits","value":3,"unit":"marker-unit"}]`)
 			}
 			if record.Provider == "claude" {
 				record.Detail.TotalTokens += usage.CacheReadTokens

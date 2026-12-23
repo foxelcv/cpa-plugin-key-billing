@@ -392,6 +392,9 @@ type visitorCost struct {
 	ImageInput     float64          `json:"image_input"`
 	ImageCacheRead float64          `json:"image_cache_read"`
 	ImageOutput    float64          `json:"image_output"`
+	AudioInput     float64          `json:"audio_input"`
+	AudioCacheRead float64          `json:"audio_cache_read"`
+	AudioOutput    float64          `json:"audio_output"`
 
 	UncachedInputTokens  int64  `json:"uncached_input_tokens"`
 	CacheReadTokens      int64  `json:"cache_read_tokens"`
@@ -402,6 +405,9 @@ type visitorCost struct {
 	ImageInputTokens     *int64 `json:"image_input_tokens"`
 	ImageCacheReadTokens *int64 `json:"image_cache_read_tokens"`
 	ImageOutputTokens    *int64 `json:"image_output_tokens"`
+	AudioInputTokens     *int64 `json:"audio_input_tokens"`
+	AudioCacheReadTokens *int64 `json:"audio_cache_read_tokens"`
+	AudioOutputTokens    *int64 `json:"audio_output_tokens"`
 
 	Tiered                     bool    `json:"tiered,omitempty"`
 	LongContext                bool    `json:"long_context,omitempty"`
@@ -414,6 +420,9 @@ type visitorCost struct {
 	AppliedImageInputPer1M     float64 `json:"applied_image_input_per_1m"`
 	AppliedImageCacheReadPer1M float64 `json:"applied_image_cache_read_per_1m"`
 	AppliedImageOutputPer1M    float64 `json:"applied_image_output_per_1m"`
+	AppliedAudioInputPer1M     float64 `json:"applied_audio_input_per_1m"`
+	AppliedAudioCacheReadPer1M float64 `json:"applied_audio_cache_read_per_1m"`
+	AppliedAudioOutputPer1M    float64 `json:"applied_audio_output_per_1m"`
 }
 
 type visitorFilterOptions struct {
@@ -711,6 +720,9 @@ type visitorPrice struct {
 	ImageInputPer1M     *float64                 `json:"image_input_per_1m,omitempty"`
 	ImageCacheReadPer1M *float64                 `json:"image_cache_read_per_1m,omitempty"`
 	ImageOutputPer1M    *float64                 `json:"image_output_per_1m,omitempty"`
+	AudioInputPer1M     *float64                 `json:"audio_input_per_1m,omitempty"`
+	AudioCacheReadPer1M *float64                 `json:"audio_cache_read_per_1m,omitempty"`
+	AudioOutputPer1M    *float64                 `json:"audio_output_per_1m,omitempty"`
 	LongContext         *visitorLongContextPrice `json:"long_context,omitempty"`
 	Source              billing.PriceSource      `json:"source"`
 	InModels            bool                     `json:"in_models"`
@@ -737,6 +749,7 @@ func newVisitorPrices(rows []billing.PriceRow) []visitorPrice {
 		prices[i] = visitorPrice{ModelID: row.ModelID, Currency: row.Currency, InputPer1M: row.InputPer1M, OutputPer1M: row.OutputPer1M,
 			CacheReadPer1M: row.CacheReadPer1M, CacheWritePer1M: row.CacheWritePer1M, ImageInputPer1M: row.ImageInputPer1M,
 			ImageCacheReadPer1M: row.ImageCacheReadPer1M, ImageOutputPer1M: row.ImageOutputPer1M,
+			AudioInputPer1M: row.AudioInputPer1M, AudioCacheReadPer1M: row.AudioCacheReadPer1M, AudioOutputPer1M: row.AudioOutputPer1M,
 			LongContext: (*visitorLongContextPrice)(row.LongContext), Source: row.Source, InModels: row.InModels,
 			CustomPriceModelID: row.CustomPriceModelID, Lab: visitorModelLab(row.Lab)}
 	}

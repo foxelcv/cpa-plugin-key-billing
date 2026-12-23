@@ -183,7 +183,7 @@ func (a *App) usageModels(req ManagementRequest, access viewAccess) ManagementRe
 			}
 			query.AuthIndex = selected.AuthIndex
 			if req.Query.Has("quota") {
-				query.Provider = authCategory(selected.Type)
+				query.Provider = authCategory(selected.Provider)
 			}
 			query.From = a.visitorAccountFrom(query.From, query.To)
 		}

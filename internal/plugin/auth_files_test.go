@@ -33,13 +33,13 @@ func TestAuthFilesExposeOnlyDisplayFieldsInCategoryOrder(t *testing.T) {
 			t.Fatalf("host method = %q, want %q", method, hostAuthList)
 		}
 		return json.RawMessage(`{"files":[
-			{"name":"disk-only.json","type":"codex"},
-			{"auth_index":"api-1","name":"openai-api-key.json","type":"openai","provider":"openai","account_type":"api_key","account":"sk-upstream-secret"},
-			{"auth_index":"x-2","name":"zeta.json","type":"xai","email":"z@example.com","disabled":true,"path":"/secret/zeta.json","account":"sk-upstream-secret","id_token":"secret"},
-			{"auth_index":"c-2","name":"zeta.json","type":"codex","path":"/dummy/c-2.json","id_token":{"plan_type":"pro"}},
-			{"auth_index":"c-1","name":"Alpha.json","type":"codex","path":"/dummy/c-1.json","email":"user@example.com","note":"  Team credential  ","priority":99,"modtime":"2026-09-02T01:02:03Z","id_token":{"planType":"prolite"}},
-			{"auth_index":"a-1","name":"antigravity.json","type":"antigravity","path":"/dummy/a-1.json"},
-			{"auth_index":"cl-1","name":"claude.json","type":"claude","path":"/dummy/cl-1.json"}
+			{"name":"disk-only.json","provider":"codex"},
+			{"auth_index":"api-1","name":"openai-api-key.json","provider":"openai","account_type":"api_key","account":"sk-upstream-secret"},
+			{"auth_index":"x-2","name":"zeta.json","provider":"xai","email":"z@example.com","disabled":true,"path":"/secret/zeta.json","account":"sk-upstream-secret","id_token":"secret"},
+			{"auth_index":"c-2","name":"zeta.json","provider":"codex","path":"/dummy/c-2.json","id_token":{"plan_type":"pro"}},
+			{"auth_index":"c-1","name":"Alpha.json","provider":"codex","path":"/dummy/c-1.json","email":"user@example.com","note":"  Team credential  ","priority":99,"modtime":"2026-09-02T01:02:03Z","id_token":{"planType":"prolite"}},
+			{"auth_index":"a-1","name":"antigravity.json","provider":"antigravity","path":"/dummy/a-1.json"},
+			{"auth_index":"cl-1","name":"claude.json","provider":"claude","path":"/dummy/cl-1.json"}
 		]}`), nil
 	})
 	response := app.authFiles(ManagementRequest{}, viewAccess{})
@@ -86,6 +86,85 @@ func TestAuthFilesExposeOnlyDisplayFieldsInCategoryOrder(t *testing.T) {
 	for _, forbidden := range []string{"disk-only", "openai-api-key", "sk-upstream-secret", "/secret/zeta.json", "id_token", "access_token", "secret", `"account"`, `"path"`} {
 		if strings.Contains(encoded, forbidden) {
 			t.Fatalf("response leaked %q: %s", forbidden, encoded)
+		}
+	}
+}
+
+func TestAuthFilesReadCredentialsOnlyForAdministratorWeights(t *testing.T) {
+	app := newConfiguredApp(t)
+	if _, err := app.store.SyncKeys([]string{accountTestKeyA}, false); err != nil {
+		t.Fatal(err)
+	}
+	list := authFileHost(`[
+		{"id":"one","auth_index":"c-1","name":"one.json","provider":"codex","path":"/dummy/one.json","priority":7,"unavailable":true},
+		{"id":"two","auth_index":"c-2","name":"two.json","provider":"codex","path":"/dummy/two.json","disabled":true},
+		{"id":"three","auth_index":"c-3","name":"virtual.json","provider":"codex","path":"/dummy/three.json","runtime_only":true},
+		{"id":"four","auth_index":"c-4","name":"without-path.json","provider":"codex","path":" "}
+	]`)
+	lists, reads := 0, 0
+	app.SetHostCaller(func(method string, payload any) (json.RawMessage, error) {
+		switch method {
+		case hostAuthList:
+			lists++
+		case hostAuthGet:
+			reads++
+			return json.RawMessage(`{"json":{"weight":3,"access_token":"dummy-secret"}}`), nil
+		}
+		return list(method, payload)
+	})
+	read := func(apiKey string, query url.Values) []authFileView {
+		t.Helper()
+		lists, reads = 0, 0
+		var response ManagementResponse
+		if apiKey != "" {
+			response = callAccount(t, app, routeAuthFiles, apiKey, query)
+		} else {
+			response = callManagement(t, app, http.MethodGet, routeAuthFiles, query, nil)
+		}
+		var payload authFileListResponse
+		if err := json.Unmarshal(response.Body, &payload); err != nil || response.StatusCode != http.StatusOK || len(payload.Files) != 4 {
+			t.Fatalf("status = %d, error = %v, body = %s", response.StatusCode, err, response.Body)
+		}
+		for _, forbidden := range []string{"dummy-secret", "/dummy/"} {
+			if strings.Contains(string(response.Body), forbidden) {
+				t.Fatalf("response leaked %q: %s", forbidden, response.Body)
+			}
+		}
+		return payload.Files
+	}
+
+	withoutWeights := url.Values{"include_weight": {"false"}}
+	full := read("", nil)
+	if lists != 1 || reads != 2 {
+		t.Fatalf("default read made %d list and %d credential calls, want 1 and 2", lists, reads)
+	}
+	light := read("", withoutWeights)
+	if lists != 1 || reads != 0 {
+		t.Fatalf("read without weights made %d list and %d credential calls, want 1 and 0", lists, reads)
+	}
+	for i := range full {
+		editable := full[i].AuthIndex == "c-1" || full[i].AuthIndex == "c-2"
+		if (full[i].Weight != nil) != editable || full[i].WeightEditable {
+			t.Fatalf("default view changed: %+v", full[i])
+		}
+		if light[i].Weight != nil || light[i].WeightEditable != editable {
+			t.Fatalf("view without weights = %+v, want editable %t", light[i], editable)
+		}
+		full[i].Weight, light[i].WeightEditable = nil, false
+	}
+	if !reflect.DeepEqual(light, full) {
+		t.Fatalf("other fields differ without weights: %+v, want %+v", light, full)
+	}
+
+	for name, query := range map[string]url.Values{"default": nil, "include_weight=false": withoutWeights} {
+		files := read(accountTestKeyA, query)
+		if lists != 1 || reads != 0 {
+			t.Fatalf("account %s made %d list and %d credential calls, want 1 and 0", name, lists, reads)
+		}
+		for _, file := range files {
+			if file.WeightEditable || file.Weight != nil {
+				t.Fatalf("account %s received the weight or its marker: %+v", name, file)
+			}
 		}
 	}
 }
@@ -166,12 +245,7 @@ func TestAuthFilesStatisticsFollowTimeRangeAndAccountScope(t *testing.T) {
 	if _, err := app.store.UpsertPrice(billing.CustomPrice{ModelID: "gpt-5.5", PriceRates: billing.PriceRates{InputPer1M: 99}}); err != nil {
 		t.Fatal(err)
 	}
-	app.SetHostCaller(func(method string, _ any) (json.RawMessage, error) {
-		if method != hostAuthList {
-			t.Fatalf("unexpected host method: %s", method)
-		}
-		return json.RawMessage(`{"files":[{"id":"dummy-auth-file","auth_index":"dummy-auth","name":"dummy.json","type":"codex"}]}`), nil
-	})
+	app.SetHostCaller(authFileHost(`[{"id":"dummy-auth-file","auth_index":"dummy-auth","name":"dummy.json","provider":"codex"}]`))
 	query := url.Values{"from": {from.Format(time.RFC3339Nano)}, "to": {to.Format(time.RFC3339Nano)}}
 	for _, tc := range []struct {
 		name, key string
@@ -291,15 +365,15 @@ func TestAccountAuthFilesFollowCredentialRouting(t *testing.T) {
 				t.Fatal(errRoute)
 			}
 			hostGetCalls := 0
-			app.SetHostCaller(func(method string, _ any) (json.RawMessage, error) {
+			app.SetHostCaller(func(method string, payload any) (json.RawMessage, error) {
 				switch method {
-				case hostAuthList:
-					return json.RawMessage(`{"files":[
-				{"id":"auth-codex-allowed","auth_index":"codex-allowed","name":"allowed.json","type":"codex","source":"file","path":"/auth/allowed.json"},
-				{"id":"auth-codex-denied","auth_index":"codex-denied","name":"denied.json","type":"codex","source":"file","path":"/auth/denied.json"},
-				{"id":"auth-claude","auth_index":"claude-allowed","name":"claude.json","type":"claude","source":"file","path":"/auth/claude.json"},
-				{"id":"config-codex-exact","auth_index":"config-exact","name":"configured-exact","type":"codex","provider":"codex","source":"config","runtime_only":true}
-			]}`), nil
+				case hostAuthList, hostAuthGetRuntime:
+					return authFileHost(`[
+				{"id":"auth-codex-allowed","auth_index":"codex-allowed","name":"allowed.json","provider":"codex","path":"/auth/allowed.json"},
+				{"id":"auth-codex-denied","auth_index":"codex-denied","name":"denied.json","provider":"codex","path":"/auth/denied.json"},
+				{"id":"auth-claude","auth_index":"claude-allowed","name":"claude.json","provider":"claude","path":"/auth/claude.json"},
+				{"id":"config-codex-exact","auth_index":"config-exact","name":"configured-exact","provider":"codex","runtime_only":true}
+			]`)(method, payload)
 				case hostAuthGet:
 					hostGetCalls++
 					return json.RawMessage(`{"json":{"weight":10}}`), nil
@@ -358,8 +432,8 @@ func TestAccountAuthQuotaUsesPhysicalCredentialWithoutForwardingAPIKey(t *testin
 			t.Fatalf("host payload leaked downstream API key: %s", encoded)
 		}
 		switch method {
-		case hostAuthList:
-			return json.RawMessage(`{"files":[{"auth_index":"codex-1","name":"codex.json","type":"codex"}]}`), nil
+		case hostAuthList, hostAuthGetRuntime:
+			return authFileHost(`[{"auth_index":"codex-1","name":"codex.json","provider":"codex"}]`)(method, payload)
 		case hostAuthGet:
 			return json.RawMessage(`{"auth_index":"codex-1","json":{"access_token":"dummy-upstream-token"}}`), nil
 		case hostHTTPDo:
@@ -393,7 +467,7 @@ func TestRuntimeOnlyAuthFileDisablesQuotaWithoutLeakingDetails(t *testing.T) {
 		if method != hostAuthList {
 			t.Fatalf("host method = %q", method)
 		}
-		return json.RawMessage(`{"files":[{"auth_index":"runtime-1","name":"runtime","type":"codex","runtime_only":true,"path":"/secret/runtime"}]}`), nil
+		return json.RawMessage(`{"files":[{"auth_index":"runtime-1","name":"runtime","provider":"codex","runtime_only":true,"path":"/secret/runtime"}]}`), nil
 	})
 	response := app.authFiles(ManagementRequest{}, viewAccess{})
 	var payload authFileListResponse
@@ -411,10 +485,10 @@ func TestRuntimeOnlyAuthFileDisablesQuotaWithoutLeakingDetails(t *testing.T) {
 func TestAPIKeyAuthFileCannotBeQueried(t *testing.T) {
 	app := newConfiguredApp(t)
 	hostGetCalls := 0
-	app.SetHostCaller(func(method string, _ any) (json.RawMessage, error) {
+	app.SetHostCaller(func(method string, payload any) (json.RawMessage, error) {
 		switch method {
-		case hostAuthList:
-			return json.RawMessage(`{"files":[{"auth_index":"xai-1","name":"xai.json","type":"xai","account_type":"api_key","account":"dummy-paid-key"}]}`), nil
+		case hostAuthGetRuntime:
+			return authFileHost(`[{"auth_index":"xai-1","name":"xai.json","provider":"xai","account_type":"api_key","account":"dummy-paid-key"}]`)(method, payload)
 		case hostAuthGet:
 			hostGetCalls++
 			return nil, nil
@@ -464,13 +538,13 @@ func TestAuthQuotaReset(t *testing.T) {
 			allowed := tc.name != "admin" && tc.name != "permission disabled"
 			config := string(testConfigYAML(t, true)) + "allow_api_key_quota_reset: " + strconv.FormatBool(allowed) +
 				"\nmask_api_key_view_emails: " + strconv.FormatBool(tc.name == "masked name") + "\n"
-			if err := app.configure(mustMarshal(t, LifecycleRequest{ConfigYAML: []byte(config)})); err != nil {
+			if _, err := app.register(mustMarshal(t, LifecycleRequest{ConfigYAML: []byte(config)})); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := app.store.SyncKeys([]string{accountTestKeyA}, false); err != nil {
 				t.Fatal(err)
 			}
-			file := hostAuthFile{ID: "reset-file", AuthIndex: "codex-1", Name: "user@example.com.json", Type: "codex", Source: "file"}
+			file := hostAuthFile{ID: "reset-file", AuthIndex: "codex-1", Name: "user@example.com.json", Provider: "codex"}
 			req := ManagementRequest{
 				Method: http.MethodGet, Path: resourceBase + routeAuthQuotaReset, HostCallbackID: "reset-callback",
 				Headers: http.Header{"Authorization": {"Bearer " + accountTestKeyA}},
@@ -494,7 +568,7 @@ func TestAuthQuotaReset(t *testing.T) {
 			case "missing file":
 				req.Query.Set("account_id", visitorAccountID(billing.CallerScope(accountTestKeyA), "missing"))
 			case "unsupported provider":
-				file.Type = "xai"
+				file.Provider = "xai"
 			case "disabled file":
 				file.Disabled = true
 			case "denied credential", "outside allowlist":
@@ -512,8 +586,8 @@ func TestAuthQuotaReset(t *testing.T) {
 				switch method {
 				case hostRoutingResetCooldown:
 					return json.RawMessage(`{}`), nil
-				case hostAuthList:
-					return mustJSONRaw(t, hostAuthListResponse{Files: []hostAuthFile{file}}), nil
+				case hostAuthList, hostAuthGetRuntime:
+					return authFileHost(string(mustJSONRaw(t, []hostAuthFile{file})))(method, payload)
 				case hostAuthGet:
 					reads++
 					return json.RawMessage(`{"json":{"access_token":"dummy-upstream-token","account_id":"account-7"}}`), nil
@@ -605,8 +679,8 @@ func TestStandardQuotaFetchAndReset(t *testing.T) {
 		upstreamCalls, cooldownCalls := 0, 0
 		app.SetHostCaller(func(method string, payload any) (json.RawMessage, error) {
 			switch method {
-			case hostAuthList:
-				return json.RawMessage(`{"files":[{"id":"dummy-auth","auth_index":"dummy-index","type":"codex","source":"file"}]}`), nil
+			case hostAuthGetRuntime:
+				return authFileHost(`[{"id":"dummy-auth","auth_index":"dummy-index","provider":"codex"}]`)(method, payload)
 			case hostAuthGet:
 				return json.RawMessage(`{"json":{"access_token":"dummy-token"}}`), nil
 			case hostHTTPDo:

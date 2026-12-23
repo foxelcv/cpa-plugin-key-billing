@@ -22,7 +22,7 @@
 
 Requires **CLIProxyAPI 8.0.44 or later** with plugin support.
 
-Search for `cpa-key-billing` in the CPAMC or CPAMP plugin store, or run the installer from your CLIProxyAPI directory.
+Find `cpa-key-billing` in the CPAMC or CPAMP plugin store, or run the installer from the CLIProxyAPI root directory to install it into `plugins/`.
 
 macOS / Linux:
 
@@ -36,8 +36,6 @@ Windows: stop CLIProxyAPI first, then run in PowerShell:
 irm https://raw.githubusercontent.com/haowang02/cpa-plugin-key-billing/main/install.ps1 | iex
 ```
 
-The installer places the plugin in `plugins/` under the current directory.
-
 ## Configuration
 
 Add the following to your CLIProxyAPI configuration:
@@ -49,28 +47,35 @@ plugins:
   configs:
     cpa-key-billing:
       enabled: true
-      priority: 100 # Scheduling priority; higher values take precedence
-      state_file: "plugins/cpa-key-billing-state-v1.db"
-      debug: false # Debug logging
-      codex_fast_mode_billing: false # Charge 2.5× for Codex requests sent upstream at the priority tier
-      allow_unpriced_models: false # Admit unpriced models and record usage at zero cost
-      cny_per_usd: 7 # CNY per USD
-      request_event_retention_days: 365 # History retention in days; shortening deletes older records
-      mask_api_key_view_emails: true # Mask email addresses in API key account views (default); false: show them in full
-      allow_api_key_quota_reset: false # Let users reset accessible Codex / Claude auth file quotas using upstream resets
-      scrub_legacy_plaintext: "once" # once (default): rebuild the database once on the first open to remove legacy plaintext API keys left in freed space by builds before schema 35; off: never rebuild
-      routing:
-        strategy: "round-robin" # round-robin, weighted-round-robin, fill-first
-        session-affinity: false # Reuse an available credential for the same session
-        session-affinity-ttl: "1h" # Idle timeout for session bindings
-```
+      priority: 100                      # Scheduling priority; higher values take precedence
+      debug: false                       # Debug logging
 
-`routing` applies only to requests with credential restrictions; CPA schedules other requests.
+      # Data
+      state_file: "plugins/cpa-key-billing-state-v1.db"
+      request_event_retention_days: 365  # History retention in days; shortening deletes older records
+      scrub_legacy_plaintext: "once"     # once (default): rebuild the database once on the first open to remove legacy plaintext API keys left in freed space by builds before schema 35; off: never rebuild
+
+      # Billing
+      allow_unpriced_models: false       # Admit unpriced models and record usage at zero cost
+      audio_reference_prices: false      # Use separate audio rates from models.dev (CPA 8.1.21+)
+      codex_fast_mode_billing: false     # Charge 2.5× for Codex requests sent upstream at the priority tier
+      cny_per_usd: 7                     # CNY per USD
+
+      # API key account view
+      mask_api_key_view_emails: true     # Mask full email addresses (default); false: show them in full
+      allow_api_key_quota_reset: false   # Let users reset accessible Codex / Claude auth file quotas
+
+      # Credential scheduling; applies only to requests with credential restrictions
+      routing:
+        strategy: "round-robin"          # round-robin, weighted-round-robin, fill-first
+        session-affinity: false          # Reuse an available credential for the same session
+        session-affinity-ttl: "1h"       # Idle timeout for session bindings
+```
 
 Restart CLIProxyAPI after installing or upgrading.
 
 > [!WARNING]
-> Back up `state_file` before upgrading. Databases from v1.0.0 onward migrate automatically. Data from v0.8.4 or earlier is incompatible; use a new data file.
+> Back up `state_file` before upgrading. Restore the backup if you roll back to the previous version. Use a new data file when upgrading from v0.8.4 or earlier.
 
 ## Access
 
@@ -84,11 +89,13 @@ http(s)://<CLIProxyAPI address>/v0/resource/plugins/cpa-key-billing/ui
 
 ### Model pricing
 
-Custom prices override reference prices; unpriced models are rejected by default. Quota usage is converted into the plan's currency at the configured exchange rate. Historical amounts retain their original currency.
+Custom prices take precedence over reference prices. Requests to unpriced models are rejected by default. Charges are deducted from the quota in the plan's currency, using `cny_per_usd` for currency conversion.
+
+You can set separate rates for audio input, cache reads, and output. Standard rates apply when a field is blank or CPA reports no audio usage details.
 
 ### Subscription plans
 
-A plan can have multiple quota windows combining spending, token, and request limits. Keys without a plan have no subscription quota limit.
+A plan can have multiple quota windows combining spending, token, and request limits.
 
 | Type | Quota allocation | Reset schedule |
 | --- | --- | --- |
@@ -100,14 +107,46 @@ Clearing history does not reset quotas. Unbinding or deleting a member key does 
 
 ## Routing rules
 
-- Bound rules and direct settings are combined: allowlists are merged, and denials take precedence. An empty allowlist permits everything except explicit denials.
-- Credential category rules automatically cover future additions.
+Routing rules limit which models and upstream credentials an API key can use. Select credentials individually or by category, such as "Auth Files · codex".
+
+For each key, model rules and credential rules are merged independently. Each effective allowlist is the union of the applicable allowlists. An empty allowlist imposes no restriction, and denylists take precedence.
+
+```mermaid
+---
+config:
+  layout: dagre
+  look: classic
+  htmlLabels: false
+  themeVariables:
+    fontSize: "13px"
+  flowchart:
+    diagramPadding: 4
+    nodeSpacing: 14
+    rankSpacing: 13
+    padding: 7
+    minNodeWidth: 0
+    wrappingWidth: 240
+    curve: linear
+---
+flowchart TB
+    D("Do model rules allow the model?") -- Yes --> E("Served by an allowed credential?")
+    E -- Yes --> P("Allowed credential usable now?")
+    P -- Yes --> U[Call the upstream provider]
+    D -- No --> R1[HTTP 403]
+    E -- No --> R2[HTTP 403]
+    P -- No --> S[HTTP 503]
+```
+
+- A disabled credential serves no models. A credential in cooldown still counts as serving its models, so the request gets a 503.
+- For keys with upstream credential restrictions, turn on `routing.session-affinity` in the plugin settings to let Codex forks and subagents reuse the parent session's credential when available. Each session can switch credentials independently.
+- `/v1/models` lists only the models the key can call. The CPAMC and CPAMP management panels still see the full list.
+- Credential rules apply only to credentials loaded by the current CPA instance. In CPA Home mode, the plugin cannot see the credentials distributed by Home and rejects keys with credential rules.
 
 ## Rejected requests
 
 | Status | What to check |
 | --- | --- |
-| `403` | Whether the key's routing rules allow the model |
+| `403` | Whether the key's routing rules allow the model and an allowed credential serves it |
 | `429` | Whether subscription quota or concurrency limits have been reached |
 | `503` | Whether the model is priced and allowed credentials are available; check plugin logs for details |
 
