@@ -40,10 +40,13 @@ const VisitorHistorySinceCreated = "since_created"
 type KeyState struct {
 	Preview string `json:"preview,omitempty"`
 	Label   string `json:"label,omitempty"`
-	// InConfig: CPA holds the key. DeletedAt: CPA held it and no longer does. Neither: a principal seen only in
-	// traffic, possibly another access provider's, which a key-list sync must never delete. Records are permanent.
-	InConfig       bool      `json:"in_config,omitempty"`
-	DeletedAt      time.Time `json:"deleted_at,omitzero"`
+	// InConfig: CPA holds the key. DeletedAt: CPA held it and no longer does, or an administrator removed the record.
+	// Neither: a principal seen only in traffic, possibly another access provider's, which a key-list sync must never
+	// delete. Records are permanent.
+	InConfig  bool      `json:"in_config,omitempty"`
+	DeletedAt time.Time `json:"deleted_at,omitzero"`
+	// Synced: a key-list sync has seen the key at least once. It stays true after the key is removed.
+	Synced         bool      `json:"synced,omitempty"`
 	CreatedAt      time.Time `json:"created_at,omitzero"`
 	VisitorHistory string    `json:"visitor_history,omitempty"`
 	// Disabled keys are refused before routing and cannot sign in to the visitor page.

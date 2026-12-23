@@ -93,6 +93,12 @@ func unsyncedKeyResponse(sourceFormat string) RequestInterceptResponse {
 		"This API key is not registered in key billing yet. Ask the administrator to open the key billing panel so the key list syncs.")
 }
 
+func missingKeyResponse(sourceFormat string) RequestInterceptResponse {
+	return refusalResponse(sourceFormat, http.StatusUnauthorized,
+		refusal{anthropicType: "authentication_error", openaiType: "invalid_request_error", openaiCode: "api_key_required"},
+		"This server requires an API key, but the request was not tied to one. Ask the administrator to check the API keys configured in CLIProxyAPI.")
+}
+
 // An expired plan carries no Retry-After: only an operator can extend it.
 func planExpiredResponse(sourceFormat string, decision billing.Decision) RequestInterceptResponse {
 	message := "API key subscription expired at " + decision.ExpiresAt.UTC().Format(time.RFC3339)

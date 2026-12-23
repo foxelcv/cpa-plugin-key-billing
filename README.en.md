@@ -141,11 +141,13 @@ flowchart TB
 - For keys with upstream credential restrictions, turn on `routing.session-affinity` in the plugin settings to let Codex forks and subagents reuse the parent session's credential when available. Each session can switch credentials independently.
 - `/v1/models` lists only the models the key can call. The CPAMC and CPAMP management panels still see the full list.
 - Credential rules apply only to credentials loaded by the current CPA instance. In CPA Home mode, the plugin cannot see the credentials distributed by Home and rejects keys with credential rules.
+- Once a key has been synced, requests that are not tied to a key get a 401, also after the last key is removed. Turn on `allow_unsynced_keys` in the plugin settings when you move to CPA Home with the same database, or when an access plugin does not name the caller.
 
 ## Rejected requests
 
 | Status | What to check |
 | --- | --- |
+| `401` | Whether the request carries a key configured in CPA |
 | `403` | Whether the key's routing rules allow the model and an allowed credential serves it |
 | `429` | Whether subscription quota or concurrency limits have been reached |
 | `503` | Whether the model is priced and allowed credentials are available; check plugin logs for details |

@@ -11,13 +11,13 @@ import (
 
 const insertKey = `
 INSERT INTO api_keys (
-	scope, preview, label, in_config, deleted_at, created_at, visitor_history, disabled, plan_id, concurrency_limit,
+	scope, preview, label, in_config, deleted_at, created_at, visitor_history, disabled, synced, plan_id, concurrency_limit,
 	cycles_json, route_bindings_json, guard_tier, guard_profile, guard_synced
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(scope) DO UPDATE SET
 	preview = excluded.preview, label = excluded.label, in_config = excluded.in_config,
 	deleted_at = excluded.deleted_at, created_at = excluded.created_at,
-	visitor_history = excluded.visitor_history, disabled = excluded.disabled, plan_id = excluded.plan_id,
+	visitor_history = excluded.visitor_history, disabled = excluded.disabled, synced = excluded.synced, plan_id = excluded.plan_id,
 	concurrency_limit = excluded.concurrency_limit,
 	cycles_json = excluded.cycles_json,
 	route_bindings_json = excluded.route_bindings_json,
@@ -42,7 +42,7 @@ func saveKey(tx *sql.Tx, scope string, key *billing.KeyState) error {
 	}
 	history := strings.TrimSpace(key.VisitorHistory)
 	_, errKey := tx.Exec(insertKey,
-		scope, key.Preview, key.Label, key.InConfig, nanos(key.DeletedAt), nanos(key.CreatedAt), history, key.Disabled,
+		scope, key.Preview, key.Label, key.InConfig, nanos(key.DeletedAt), nanos(key.CreatedAt), history, key.Disabled, key.Synced,
 		key.PlanID, key.ConcurrencyLimit, string(rawCycles), string(bindings),
 		key.GuardTier, key.GuardProfile, key.GuardSynced)
 	if errKey != nil {
@@ -58,7 +58,7 @@ func (d *DB) loadKeys(state *billing.State) error {
 		return fmt.Errorf("Fill API key display names: %w", err)
 	}
 	rows, errQuery := d.db.Query(`
-		SELECT scope, preview, label, in_config, deleted_at, created_at, visitor_history, disabled, plan_id, concurrency_limit,
+		SELECT scope, preview, label, in_config, deleted_at, created_at, visitor_history, disabled, synced, plan_id, concurrency_limit,
 			cycles_json, route_bindings_json, guard_tier, guard_profile, guard_synced
 		FROM api_keys`)
 	if errQuery != nil {
@@ -74,7 +74,7 @@ func (d *DB) loadKeys(state *billing.State) error {
 			cyclesJSON   string
 			bindingsJSON string
 		)
-		if errScan := rows.Scan(&scope, &key.Preview, &key.Label, &key.InConfig, &deletedAt, &createdAt, &key.VisitorHistory, &key.Disabled,
+		if errScan := rows.Scan(&scope, &key.Preview, &key.Label, &key.InConfig, &deletedAt, &createdAt, &key.VisitorHistory, &key.Disabled, &key.Synced,
 			&key.PlanID, &key.ConcurrencyLimit, &cyclesJSON, &bindingsJSON,
 			&key.GuardTier, &key.GuardProfile, &key.GuardSynced); errScan != nil {
 			return fmt.Errorf("Read API key list: %w", errScan)

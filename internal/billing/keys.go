@@ -337,6 +337,10 @@ func (s *Store) SyncKeys(keys []string, allowEmpty bool) (SyncResult, error) {
 				key.DeletedAt = time.Time{}
 				changed = true
 			}
+			if !key.Synced {
+				key.Synced = true
+				changed = true
+			}
 			if !key.InConfig {
 				key.InConfig = true
 				changed = true
@@ -396,6 +400,21 @@ func dedupe(values []string) []string {
 		deduped = append(deduped, value)
 	}
 	return deduped
+}
+
+// ManagesKeys reports whether a key-list sync ever saw a key. Removing the last one keeps this true: CPA then
+// stops asking for keys, which must not turn into unmetered access. Callers seen only in traffic do not count.
+func (s *Store) ManagesKeys() bool {
+	managed := false
+	s.read(func(state *State) {
+		for _, key := range state.Keys {
+			if key != nil && key.Synced {
+				managed = true
+				return
+			}
+		}
+	})
+	return managed
 }
 
 // KeySynced reports whether the scope belongs to a key synced from CPA's key list and still present there.
