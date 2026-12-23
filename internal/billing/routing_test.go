@@ -306,8 +306,12 @@ func TestDirectCredentialProviderBindingRestrictsOneSource(t *testing.T) {
 			}{
 				{"auth-files", "codex", true, false},
 				{"auth-files", " Codex ", true, false},
+				{"", "codex", false, false},
+				{"auth-files", "", false, false},
+				{"", "", false, false},
 				{"ai-providers", "codex", false, true},
 				{"auth-files", "claude", false, true},
+				{"", "claude", false, true},
 			} {
 				want := test.allowOnly
 				if mode == "deny" {

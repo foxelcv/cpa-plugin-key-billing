@@ -68,8 +68,15 @@ func (r RouteRule) RestrictsCredentials() bool {
 // ref is a fingerprint, never the raw host credential ID or an API key.
 func (r RouteRule) AllowsCredential(ref, source, provider string) bool {
 	selector := CredentialProviderSelector{Source: source, Provider: strings.ToLower(strings.TrimSpace(provider))}
-	if containsRouteValue(r.DeniedCredentialIDs, ref) || slices.Contains(r.DeniedCredentialProviders, selector) {
+	if containsRouteValue(r.DeniedCredentialIDs, ref) {
 		return false
+	}
+	for _, denied := range r.DeniedCredentialProviders {
+		// Incomplete host metadata cannot prove a credential is outside a denied category, so it is refused.
+		if (selector.Source == "" || selector.Source == denied.Source) &&
+			(selector.Provider == "" || selector.Provider == denied.Provider) {
+			return false
+		}
 	}
 	return len(r.CredentialIDs) == 0 && len(r.CredentialProviders) == 0 ||
 		containsRouteValue(r.CredentialIDs, ref) || slices.Contains(r.CredentialProviders, selector)
