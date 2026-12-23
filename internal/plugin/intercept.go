@@ -23,36 +23,47 @@ func (a *App) interceptBeforeAuth(raw []byte) ([]byte, error) {
 	scope := metadataString(req.Metadata, MetadataCallerScope)
 	endpoint := metadataString(req.Metadata, MetadataRequestPath)
 
-	// Reject uncallable models before quota checks can open a subscription period.
+	// A key CPA accepts but billing never synced carries none of its routing, plan or concurrency
+	// rules (for example after the state database lost recent writes). Refuse it instead of failing open.
+	allowUnsynced := a.store.Config().AllowUnsyncedKeys
+	switch {
+	case scope == "":
+		// CPA admits everyone while it has no API key configured, and an access plugin can leave the caller
+		// unnamed. Neither may skip the rules once billing manages keys. A nested call without a caller is
+		// another plugin's own work and serves no key.
+		if !helper && !allowUnsynced && a.store.ManagesKeys() {
+			a.logMissingKey()
+			return OKEnvelope(missingKeyResponse(req.SourceFormat))
+		}
+	case a.store.KeyDisabled(scope):
+		return OKEnvelope(keyDisabledResponse(req.SourceFormat))
+	case !allowUnsynced && !a.store.KeySynced(scope):
+		a.logUnsyncedKey(scope)
+		return OKEnvelope(unsyncedKeyResponse(req.SourceFormat))
+	}
+
+	// Reject uncallable models before quota checks can open a subscription period. Nested plugin helpers spend
+	// the caller's key, so its routing rules hold for them too.
 	if !helper {
-		// A key CPA accepts but billing never synced carries none of its routing, plan or concurrency
-		// rules (for example after the state database lost recent writes). Refuse it instead of failing open.
-		if scope != "" && a.store.KeyDisabled(scope) {
-			return OKEnvelope(keyDisabledResponse(req.SourceFormat))
-		}
-		if scope != "" && !a.store.Config().AllowUnsyncedKeys && !a.store.KeySynced(scope) {
-			a.logUnsyncedKey(scope)
-			return OKEnvelope(unsyncedKeyResponse(req.SourceFormat))
-		}
 		a.rememberRequestOrigin(req, scope, endpoint)
-		routing := a.store.Routing(scope)
-		model := a.store.BillingModel(req.Model, req.RequestedModel)
-		a.beginRouteLog(req.RequestID, scope, routing, model)
-		if !routing.AllowsModel(model) {
-			return OKEnvelope(modelForbiddenResponse(req.SourceFormat, routing, model))
-		}
-		if routing.RestrictsCredentials() {
-			// CPA selects credentials by this model when an endpoint overrides the requested one.
-			selection := cmp.Or(metadataString(req.Metadata, MetadataAuthSelectionModel), req.Model)
-			serves := func(directory credentialDirectory) bool { return directory.serves(routing, selection) }
-			directory, err := a.routingDirectory(serves)
-			if err != nil {
-				// Credential selection and the post-auth check still enforce the rules.
-				a.store.AddPluginLog(billing.PluginLogError, "Read upstream credentials for routing: %v", err)
-			} else if !serves(directory) {
-				a.markRouteUnserved(req.RequestID)
-				return OKEnvelope(modelUnservedResponse(req.SourceFormat, selection))
-			}
+	}
+	routing := a.store.Routing(scope)
+	billingModel := a.store.BillingModel(req.Model, req.RequestedModel)
+	a.beginRouteLog(req.RequestID, scope, routing, billingModel)
+	if !routing.AllowsModel(billingModel) {
+		return OKEnvelope(modelForbiddenResponse(req.SourceFormat, routing, billingModel))
+	}
+	if routing.RestrictsCredentials() {
+		// CPA selects credentials by this model when an endpoint overrides the requested one.
+		selection := cmp.Or(metadataString(req.Metadata, MetadataAuthSelectionModel), req.Model)
+		serves := func(directory credentialDirectory) bool { return directory.serves(routing, selection) }
+		directory, err := a.routingDirectory(serves)
+		if err != nil {
+			// Credential selection and the post-auth check still enforce the rules.
+			a.store.AddPluginLog(billing.PluginLogError, "Read upstream credentials for routing: %v", err)
+		} else if !serves(directory) {
+			a.markRouteUnserved(req.RequestID)
+			return OKEnvelope(modelUnservedResponse(req.SourceFormat, selection))
 		}
 	}
 
@@ -71,8 +82,8 @@ func (a *App) interceptBeforeAuth(raw []byte) ([]byte, error) {
 		return OKEnvelope(priceRefusal(req.SourceFormat, "model_price_error", fmt.Sprintf("Model %s has no configured price", model)))
 	}
 	if helper {
-		// Nested plugin helpers follow the same pricing policy because usage.handle
-		// can attribute their usage to the client, but consume no extra admission slot.
+		// The client's own request already holds a concurrency slot and passed the quota check, so its
+		// nested helpers take no further slot and are not cut off halfway.
 		return OKEnvelope(RequestInterceptResponse{})
 	}
 	generate := true
@@ -111,7 +122,7 @@ func (a *App) interceptAfterAuth(raw []byte) ([]byte, error) {
 	}
 	result, detail := "unrestricted", ""
 	var response RequestInterceptResponse
-	if a.store.Enabled() && metadataString(req.Metadata, MetadataSource) != SourcePluginHostModelCallback {
+	if a.store.Enabled() {
 		if routing := a.store.Routing(metadataString(req.Metadata, MetadataCallerScope)); routing.RestrictsCredentials() {
 			result, detail, response = a.checkSelectedCredential(req, routing)
 		}
@@ -171,4 +182,11 @@ func (a *App) logUnsyncedKey(scope string) {
 		preview = preview[:8]
 	}
 	a.store.AddPluginLog(billing.PluginLogError, "Refused an API key that key billing has not synced (scope %s...); open the panel to sync the key list", preview)
+}
+
+func (a *App) logMissingKey() {
+	if _, seen := a.unsyncedLogged.LoadOrStore("", struct{}{}); seen {
+		return
+	}
+	a.store.AddPluginLog(billing.PluginLogError, "Refused a request without an API key; configure API keys in CLIProxyAPI, or turn on allow_unsynced_keys to admit such requests")
 }

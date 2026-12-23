@@ -504,3 +504,18 @@ func TestSchedulerConfigurationUpdatesAndSessionMetadata(t *testing.T) {
 		t.Fatal("session escaped updated route permissions")
 	}
 }
+
+func TestSchedulerRoutesHelperRequestsByTheCallersKey(t *testing.T) {
+	app, scope := configuredRoutingApp(t, billing.RouteRule{CredentialProviders: []billing.CredentialProviderSelector{{Source: billing.CredentialSourceAIProviders, Provider: "codex"}}})
+	req := schedulerRequest(scope, SchedulerAuthCandidate{ID: "file-codex"}, SchedulerAuthCandidate{ID: "config-codex"})
+	req.Options.Metadata[MetadataSource] = SourcePluginHostModelCallback
+	raw, err := app.HandleMethod(MethodSchedulerPick, mustMarshal(t, req))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var response SchedulerPickResponse
+	decodeResult(t, raw, &response)
+	if !response.Handled || response.AuthID != "config-codex" {
+		t.Fatalf("response = %+v", response)
+	}
+}

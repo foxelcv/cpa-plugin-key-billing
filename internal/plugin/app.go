@@ -187,7 +187,7 @@ func registration(schemaVersion uint32, enabled bool) Registration {
 					Name:        "allow_unsynced_keys",
 					Default:     defaults.AllowUnsyncedKeys,
 					Type:        "boolean",
-					Description: "Admit API keys that CLIProxyAPI accepts but key billing has not synced yet; off refuses them until the key list is synced",
+					Description: "Admit API keys that CLIProxyAPI accepts but key billing has not synced yet, and requests without an API key; off refuses both once key billing manages keys",
 				},
 				{
 					Name:        "audio_reference_prices",

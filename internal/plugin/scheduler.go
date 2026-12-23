@@ -230,9 +230,6 @@ func (a *App) pickCredential(raw []byte) ([]byte, error) {
 	if !a.store.Enabled() {
 		return OKEnvelope(SchedulerPickResponse{Handled: false})
 	}
-	if metadataString(req.Options.Metadata, MetadataSource) == SourcePluginHostModelCallback {
-		return OKEnvelope(SchedulerPickResponse{Handled: false})
-	}
 	scope := metadataString(req.Options.Metadata, MetadataCallerScope)
 	if scope == "" {
 		return OKEnvelope(SchedulerPickResponse{Handled: false})

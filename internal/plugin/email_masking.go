@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"cpa-key-billing/internal/messages"
@@ -50,9 +51,13 @@ func maskAPIKeyPayload(payload any) (any, bool) {
 		return value, true
 	case visitorSubscription:
 		value.Subscription.Name = maskEmails(value.Subscription.Name)
+		for i := range value.Subscription.Windows {
+			value.Subscription.Windows[i].Name = maskEmails(value.Subscription.Windows[i].Name)
+		}
 		return value, true
 	case accountRoutingResponse:
 		for i := range value.Credentials {
+			value.Credentials[i].Provider = maskEmails(value.Credentials[i].Provider)
 			value.Credentials[i].ProviderName = maskEmails(value.Credentials[i].ProviderName)
 			value.Credentials[i].Name = maskEmails(value.Credentials[i].Name)
 		}
@@ -67,6 +72,8 @@ func maskAPIKeyPayload(payload any) (any, bool) {
 		for i := range value.Entries {
 			value.Entries[i].Credential = maskEmails(value.Entries[i].Credential)
 			value.Entries[i].ErrorBody = maskEmails(value.Entries[i].ErrorBody)
+			value.Entries[i].Provider = maskEmails(value.Entries[i].Provider)
+			value.Entries[i].ExecutorType = maskEmails(value.Entries[i].ExecutorType)
 			if execution := value.Entries[i].Execution; execution != nil {
 				execution.RequestID = maskEmails(execution.RequestID)
 				execution.TraceID = maskEmails(execution.TraceID)
@@ -81,6 +88,8 @@ func maskAPIKeyPayload(payload any) (any, bool) {
 		for i := range value.Entries {
 			value.Entries[i].Credential = maskEmails(value.Entries[i].Credential)
 			value.Entries[i].Body = maskEmails(value.Entries[i].Body)
+			value.Entries[i].Provider = maskEmails(value.Entries[i].Provider)
+			value.Entries[i].ExecutorType = maskEmails(value.Entries[i].ExecutorType)
 		}
 		maskFilterOptions(value.Filters)
 		return value, true
@@ -94,6 +103,7 @@ func maskAPIKeyPayload(payload any) (any, bool) {
 		for i := range value.Files {
 			value.Files[i].Name = maskEmails(value.Files[i].Name)
 			value.Files[i].Title = maskEmails(value.Files[i].Title)
+			value.Files[i].Category = maskEmails(value.Files[i].Category)
 			value.Files[i].QuotaReason = maskEmails(value.Files[i].QuotaReason)
 			value.Files[i].QuotaReasonMessage = maskMessage(value.Files[i].QuotaReasonMessage)
 			maskQuota(value.Files[i].Quota)
@@ -122,6 +132,9 @@ func maskFilterOptions(filters *visitorFilterOptions) {
 	for i := range filters.CredentialOptions {
 		filters.CredentialOptions[i].Label = maskEmails(filters.CredentialOptions[i].Label)
 	}
+	// These options are sent back as filters, so a masked one would match nothing. The credential options cover them.
+	filters.Providers = slices.DeleteFunc(filters.Providers, viewEmailToken.MatchString)
+	filters.Executors = slices.DeleteFunc(filters.Executors, viewEmailToken.MatchString)
 }
 
 func maskQuota(quota *visitorQuota) {

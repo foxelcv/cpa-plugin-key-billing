@@ -585,3 +585,45 @@ func TestMaskEmailsDefaultsOn(t *testing.T) {
 		}
 	}
 }
+
+// Administrators name providers, plans and quota windows freely, so any visitor field may carry an email address.
+func TestVisitorResponsesMaskEmailsInEveryField(t *testing.T) {
+	const email, masked = "nameowner@example.com", "*r@example.com"
+	app, _ := sharedAccountsApp(t, true)
+	own := billing.CallerScope(accountTestKeyA)
+	name, windows := "Plan "+email, []billing.QuotaWindow{{Name: "Window " + email, Amount: 5, PeriodSeconds: 86400}}
+	if _, err := app.store.UpdatePlanWithBindings(billing.PlanPatch{ID: "plan-dummy", Name: &name, Windows: &windows}, nil); err != nil {
+		t.Fatal(err)
+	}
+	record := UsageRecord{APIKey: accountTestKeyA, Provider: "openai-compatible-" + email, ExecutorType: "Executor " + email, AuthType: "apikey",
+		AuthID: "cfg-email", AuthIndex: "marker-index-email", Source: "dummy-source", Model: "gpt-5.5", Alias: "gpt-5.5",
+		RequestedAt: fixtureNow.Add(-time.Hour), Detail: UsageDetail{InputTokens: 1, TotalTokens: 1}}
+	publishUsageRecord(t, app, record)
+	record.Failed, record.Failure, record.Detail = true, UsageFailure{StatusCode: 502, Body: "failed for " + email}, UsageDetail{}
+	publishUsageRecord(t, app, record)
+	if err := app.store.SetKeyRoutes(own, billing.RouteBindings{RouteRule: billing.RouteRule{
+		CredentialProviders: []billing.CredentialProviderSelector{{Source: billing.CredentialSourceAIProviders, Provider: "openai-compatible-" + email}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, call := range visitorCalls(true) {
+		response := callVisitor(t, app, call.path, accountTestKeyA, call.query, call.headers)
+		var body any
+		if err := json.Unmarshal(response.Body, &body); err != nil {
+			t.Fatalf("%s: %v", call.path, err)
+		}
+		walkJSON(call.path, body, func(path, name string, value any) {
+			if text, _ := value.(string); strings.Contains(text, email) {
+				t.Errorf("%s = %q shows an email address", path, text)
+			} else if strings.Contains(text, masked) {
+				seen[call.path+" "+name] = true
+			}
+		})
+	}
+	for _, field := range []string{routeEvents + " provider", routeEvents + " executor_type", routeErrors + " provider", routeErrors + " executor_type", routeSubscription + " name"} {
+		if !seen[field] {
+			t.Errorf("fixture never reached %s; saw %v", field, slices.Sorted(maps.Keys(seen)))
+		}
+	}
+}

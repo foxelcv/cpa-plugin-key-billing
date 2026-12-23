@@ -398,6 +398,21 @@ func dedupe(values []string) []string {
 	return deduped
 }
 
+// ManagesKeys reports whether CPA holds or ever held a synced key. Removing the last one keeps this true:
+// CPA then stops asking for keys, which must not turn into unmetered access.
+func (s *Store) ManagesKeys() bool {
+	managed := false
+	s.read(func(state *State) {
+		for _, key := range state.Keys {
+			if key != nil && (key.InConfig || !key.DeletedAt.IsZero()) {
+				managed = true
+				return
+			}
+		}
+	})
+	return managed
+}
+
 // KeySynced reports whether the scope belongs to a key synced from CPA's key list and still present there.
 func (s *Store) KeySynced(scope string) bool {
 	synced := false

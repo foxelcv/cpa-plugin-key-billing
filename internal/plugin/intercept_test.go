@@ -476,19 +476,58 @@ func TestAfterAuthAllowsAnotherCredentialAfterADeniedOne(t *testing.T) {
 	}
 }
 
-func TestAfterAuthIgnoresHelperRequests(t *testing.T) {
-	app, scope := configuredRoutingApp(t, billing.RouteRule{DeniedCredentialIDs: []string{billing.CredentialFingerprint("a")}})
-	raw, err := app.HandleMethod(MethodRequestInterceptAfter, mustMarshal(t, RequestInterceptRequest{
-		RequestID: "helper-request", SourceFormat: "openai", Model: "gpt-5.6", RequestedModel: "gpt-5.6",
-		Metadata: map[string]any{MetadataCallerScope: scope, MetadataSource: SourcePluginHostModelCallback, MetadataSelectedAuth: "a"},
+func helperIntercept(t *testing.T, app *App, method, scope, model, auth string) RequestInterceptResponse {
+	t.Helper()
+	metadata := map[string]any{MetadataSource: SourcePluginHostModelCallback, MetadataSelectedAuth: auth}
+	if scope != "" {
+		metadata[MetadataCallerScope] = scope
+	}
+	raw, err := app.HandleMethod(method, mustMarshal(t, RequestInterceptRequest{
+		RequestID: "helper-request", SourceFormat: "openai", Model: model, RequestedModel: model, Metadata: metadata,
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var response RequestInterceptResponse
 	decodeResult(t, raw, &response)
-	if response.Terminate || response.TerminateScope != "" {
-		t.Fatalf("helper response = %+v, want it unchanged", response)
+	return response
+}
+
+func TestHelperRequestsFollowTheCallersKeyRules(t *testing.T) {
+	denied := billing.RouteRule{DeniedModels: []string{"denied-model"}, DeniedCredentialIDs: []string{billing.CredentialFingerprint("a")}}
+	app, scope := configuredRoutingApp(t, denied)
+	app.SetHostCaller(routingTestHost("a", "b"))
+	for _, model := range []string{"gpt-5.6", "denied-model"} {
+		if _, err := app.store.UpsertPrice(billing.CustomPrice{ModelID: model, PriceRates: billing.PriceRates{InputPer1M: 1, OutputPer1M: 2}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The client's own request fills the key's only slot; its helper takes none.
+	if err := app.store.SetConcurrencyLimit(scope, 1); err != nil {
+		t.Fatal(err)
+	}
+	app.store.AcquireSlot(scope, "client-request")
+	if response := helperIntercept(t, app, MethodRequestInterceptBefore, scope, "gpt-5.6", ""); response.Terminate {
+		t.Fatalf("allowed helper refused: %s", response.ResponseBody)
+	}
+	if response := helperIntercept(t, app, MethodRequestInterceptAfter, scope, "gpt-5.6", "b"); response.Terminate {
+		t.Fatalf("allowed helper credential refused: %s", response.ResponseBody)
+	}
+	if views := app.store.KeyViews(); len(views) != 1 || views[0].CurrentConcurrency != 1 {
+		t.Fatalf("helper changed the caller's one concurrency slot: %+v", views)
+	}
+	if response := helperIntercept(t, app, MethodRequestInterceptBefore, scope, "denied-model", ""); response.StatusCode != http.StatusForbidden {
+		t.Fatalf("denied model response = %+v", response)
+	}
+	if response := helperIntercept(t, app, MethodRequestInterceptAfter, scope, "gpt-5.6", "a"); response.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("denied credential response = %+v", response)
+	}
+	if response := helperIntercept(t, app, MethodRequestInterceptBefore, billing.CallerScope("sk-unsynced"), "gpt-5.6", ""); response.StatusCode != http.StatusForbidden {
+		t.Fatalf("unsynced key response = %+v", response)
+	}
+	// Another plugin's own background work names no caller.
+	if response := helperIntercept(t, app, MethodRequestInterceptBefore, "", "gpt-5.6", ""); response.Terminate {
+		t.Fatalf("helper without a caller refused: %s", response.ResponseBody)
 	}
 }
 
