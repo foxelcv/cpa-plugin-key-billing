@@ -27,7 +27,7 @@ func analysisFilterApp(t *testing.T) (*App, string) {
 	t.Helper()
 	app, path := sharedAccountsApp(t, true)
 	add := func(record UsageRecord, ago time.Duration, input, output int64) {
-		record.APIKey, record.Alias, record.Generate = accountTestKeyA, record.Model, true
+		record.APIKey, record.Alias, record.Generate = accountTestKeyA, record.Model, json.RawMessage("true")
 		record.RequestedAt, record.Latency = fixtureNow.Add(-ago), 2*time.Second
 		record.Detail = UsageDetail{InputTokens: input, OutputTokens: output, TotalTokens: input + output}
 		publishUsageRecord(t, app, record)
@@ -178,7 +178,7 @@ func TestAnalysisFiltersMatchEvents(t *testing.T) {
 
 func TestAnalysisRejectsForeignCredentialToken(t *testing.T) {
 	app, _ := analysisFilterApp(t)
-	publishUsageRecord(t, app, UsageRecord{APIKey: accountTestKeyA, Model: "gpt-5.5", Generate: true, RequestedAt: fixtureNow.Add(-time.Hour), Failed: true})
+	publishUsageRecord(t, app, UsageRecord{APIKey: accountTestKeyA, Model: "gpt-5.5", Generate: json.RawMessage("true"), RequestedAt: fixtureNow.Add(-time.Hour), Failed: true})
 	foreign := credentialFilterToken(billing.CallerScope(accountTestKeyB), filterSharedCredential)
 	for _, path := range []string{routeAnalysis, routeAnalysisSpeed, routeEvents, routeErrors} {
 		for name, tc := range map[string]struct{ token, code string }{

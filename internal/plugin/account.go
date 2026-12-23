@@ -67,31 +67,31 @@ func (a *App) accountRouting(access viewAccess) ManagementResponse {
 	if !access.Tracked {
 		return apiKeyUnauthorized()
 	}
-	decision := a.store.ResolveRouting(access.Scope, "", "")
+	routing := a.store.Routing(access.Scope)
 	response := accountRoutingResponse{
-		Models: decision.Models, DeniedModels: decision.DeniedModels, CredentialsRestricted: decision.RestrictsCredentials(),
+		Models: routing.Models, DeniedModels: routing.DeniedModels, CredentialsRestricted: routing.RestrictsCredentials(),
 		Credentials: []accountRouteCredential{}, Warnings: []string{},
 	}
 	if !response.CredentialsRestricted {
 		return viewJSON(access, http.StatusOK, response)
 	}
-	if err := a.refreshCredentialInventory(); err != nil {
+	if _, err := a.readCredentialDirectory(); err != nil {
 		response.Warnings = append(response.Warnings, "Failed to load upstream credentials")
 		response.WarningMessages = append(response.WarningMessages, messages.New("Failed to load upstream credentials"))
 	}
-	response.Credentials = a.usableCredentials(access.Scope, decision)
+	response.Credentials = a.usableCredentials(access.Scope, routing)
 	return viewJSON(access, http.StatusOK, response)
 }
 
 // usableCredentials leaves out denied, disabled and missing credentials without a trace:
 // they would tell the key about accounts it cannot use.
-func (a *App) usableCredentials(scope string, decision billing.RoutingDecision) []accountRouteCredential {
+func (a *App) usableCredentials(scope string, routing billing.RouteRule) []accountRouteCredential {
 	configured := a.store.ConfigCredentials()
 	credentials := []accountRouteCredential{}
-	for _, item := range a.credentialInventory() {
+	for _, item := range credentialInventory(a.credentialViews()) {
 		credential, synced := configured[item.Ref]
 		if item.Disabled || credential.Disabled || strings.EqualFold(item.Status, "disabled") ||
-			!decision.AllowsCredential(item.Ref, item.Source, item.Provider) {
+			!routing.AllowsCredential(item.Ref, item.Source, item.Provider) {
 			continue
 		}
 		name := item.DisplayName

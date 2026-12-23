@@ -140,12 +140,13 @@ func walkJSON(path string, value any, visit func(path, name string, value any)) 
 }
 
 var visitorForbiddenFields = []string{"auth_index", "credential_ref", "config_ref", "ref", "base_url", "key_preview",
-	"note", "priority", "weight", "estimate", "own_share", "account", "scope"}
+	"note", "priority", "weight", "estimate", "own_share", "account", "scope",
+	"generate", "selection_id", "measurements", "weight_editable"}
 
 // Everything the other key or only an administrator may see is marked in the fixture.
 func assertVisitorBody(t *testing.T, body []byte, maskEmails bool) {
 	t.Helper()
-	forbidden := []string{"marker", "sha256:", fixtureRelayKey, fixtureDeniedKey, "sk-rel", "9f3e", "sk-den", "7c1d",
+	forbidden := []string{"marker", "sha256:", fixtureSelectionID, fixtureRelayKey, fixtureDeniedKey, "sk-rel", "9f3e", "sk-den", "7c1d",
 		billing.CallerScope(accountTestKeyA), billing.CallerScope(accountTestKeyB), billing.PreviewKey(accountTestKeyB),
 		contractAccountID(accountTestKeyB, fixtureSharedIndex)}
 	if maskEmails {
@@ -525,19 +526,22 @@ func TestAccountRoutingListsUsableCredentialsOnly(t *testing.T) {
 	if body := names(); body["credentials_restricted"] != false {
 		t.Errorf("a rule without credentials reads as restricted: %v", body)
 	}
-	// Whatever status the host or the scheduler reports, a disabled credential stays out.
+	// Whatever status the host reports, a disabled credential stays out.
 	set(billing.RouteRule{CredentialIDs: []string{billing.CredentialFingerprint("auth-switched"), billing.CredentialFingerprint("cfg-relay")}})
 	host := fixtureHost(t)
 	app.SetHostCaller(func(method string, payload any) (json.RawMessage, error) {
+		if method == hostAuthModels {
+			return json.RawMessage(`{"credentials":[{"id":"auth-switched","auth_index":"marker-index-switched","provider":"codex"},
+				{"id":"cfg-relay","auth_index":"marker-index-relay","provider":"openai-compatible-relay"}]}`), nil
+		}
 		if method == hostAuthList {
-			return json.RawMessage(`{"files":[{"id":"auth-switched","auth_index":"marker-index-switched","name":"marker-switched.json","type":"codex","source":"file","status":"active","disabled":true}]}`), nil
+			return json.RawMessage(`{"files":[{"id":"auth-switched","auth_index":"marker-index-switched","name":"marker-switched.json","provider":"codex","path":"/dummy/switched.json","status":"active","disabled":true}]}`), nil
 		}
 		return host(method, payload)
 	})
 	callOK(t, app, http.MethodPost, routeCredentialsSync, nil, map[string]any{"credentials": []map[string]any{
 		{"config_ref": billing.CredentialFingerprint("entry-relay"), "provider": "openai-compatible-relay", "type": "openai-compatibility", "name": "Relay One",
 			"auth_index": fixtureRelayIndex, "key_preview": fixtureRelayKey, "disabled": true}}}, http.StatusOK, nil)
-	app.observeCandidates([]SchedulerAuthCandidate{{ID: "cfg-relay", Provider: "openai-compatible-relay", Status: "active", Attributes: map[string]string{"source_backend": "config"}}})
 	names()
 	// Existing credentials are still listed when the host cannot be read, with the only remaining warning.
 	callOK(t, app, http.MethodPost, routeCredentialsSync, nil, map[string]any{"credentials": []map[string]any{

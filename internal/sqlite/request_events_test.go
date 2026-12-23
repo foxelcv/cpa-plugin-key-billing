@@ -2,7 +2,9 @@ package sqlite
 
 import (
 	"maps"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,6 +56,159 @@ func mustQueryRequestEvents(t *testing.T, database *DB, query billing.RequestEve
 		t.Fatalf("RequestEvents error = %v", err)
 	}
 	return view
+}
+
+func TestHasRequestEventUsesItsIndexAndKeepsHistory(t *testing.T) {
+	database, state := requestEventDatabase(t)
+	checkIndex := func(database *DB) {
+		t.Helper()
+		var columns int
+		if err := database.db.QueryRow("SELECT count(*) FROM pragma_index_info('request_events_request_id')").Scan(&columns); err != nil || columns != 1 {
+			t.Fatalf("request_events_request_id columns = %d, err = %v, want 1", columns, err)
+		}
+		rows, err := database.db.Query("EXPLAIN QUERY PLAN "+hasRequestEventSQL, "execution", "scope-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var plan strings.Builder
+		var indexedSearch, tableScan bool
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			plan.WriteString(detail + "\n")
+			trimmed := strings.TrimSpace(detail)
+			if strings.Contains(trimmed, "request_events") {
+				if strings.HasPrefix(trimmed, "SEARCH ") && strings.Contains(trimmed, "request_events_request_id") {
+					indexedSearch = true
+				}
+				if strings.HasPrefix(trimmed, "SCAN ") {
+					tableScan = true
+				}
+			}
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if !indexedSearch || tableScan {
+			t.Fatalf("query plan = %s", plan.String())
+		}
+	}
+	checkIndex(database)
+
+	execution := func(scope, traceID string) billing.RequestEvent {
+		event := requestEvent(scope, eventStart)
+		event.Execution = &billing.ExecutionMetadata{RequestID: "execution", TraceID: traceID}
+		return event
+	}
+	mustSave(t, database, state, billing.Changes{
+		NormalRequestEvents: []billing.RequestEvent{execution("scope-a", "trace"), execution("scope-a", "trace")},
+		RequestErrorEvents:  []billing.RequestErrorEvent{{Event: execution("scope-b", "trace")}},
+	})
+	// Databases written before the current index may hold the older covering index, duplicates, and malformed metadata.
+	if _, err := database.db.Exec(`DROP INDEX request_events_request_id;
+		CREATE INDEX request_events_request_id ON request_events(` + eventRequestIDSQL + `, scope);
+		UPDATE request_events SET execution_json = 'not json' WHERE id = 1;
+		UPDATE request_events SET execution_json = '' WHERE id = 2`); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Close(); err != nil {
+		t.Fatal(err)
+	}
+	database = openDatabase(t, database.path)
+	if count, err := database.requestEventCount(); err != nil || count != 9 {
+		t.Fatalf("request events = %d, err = %v, want all 9 kept", count, err)
+	}
+	for _, test := range []struct {
+		scope, requestID string
+		want             bool
+	}{
+		{"scope-a", "execution", true}, {"scope-b", "execution", true}, {"", "execution", false},
+		{"scope-c", "execution", false}, {"scope-a", "trace", false}, {"scope-a", "other", false},
+	} {
+		if got, err := database.HasRequestEvent(test.scope, test.requestID); err != nil || got != test.want {
+			t.Fatalf("HasRequestEvent(%q, %q) = %v, %v", test.scope, test.requestID, got, err)
+		}
+	}
+	checkIndex(database)
+
+	if err := database.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.HasRequestEvent("scope-a", "execution"); err == nil {
+		t.Fatal("HasRequestEvent succeeded on a closed database")
+	} else if strings.Contains(err.Error(), "scope-a") || strings.Contains(err.Error(), "execution") || strings.Contains(err.Error(), database.path) {
+		t.Fatalf("HasRequestEvent leaked details in error: %v", err)
+	}
+}
+
+func TestRedeliveredUsageAfterRestartIsNotChargedAgain(t *testing.T) {
+	const apiKey = "sk-dummy-redelivery-0001"
+	scope, now := billing.CallerScope(apiKey), time.Now()
+	cfg := billing.DefaultConfig()
+	cfg.StateFile = filepath.Join(t.TempDir(), "state.db")
+	open := func() *billing.Store {
+		store := billing.NewStore(func(path string) (billing.Repository, error) { return Open(path, nil) }, nil)
+		t.Cleanup(store.Close)
+		if err := store.Configure(cfg); err != nil {
+			t.Fatal(err)
+		}
+		return store
+	}
+	event := billing.UsageEvent{
+		Execution: billing.ExecutionMetadata{RequestID: "execution", TraceID: "trace"},
+		Scope:     scope, KeyPreview: billing.PreviewKey(apiKey), UpstreamModel: "gpt-5.5", RequestedAt: now,
+		Breakdown: billing.TokenBreakdown{Quality: billing.TokenAccountingComplete, TotalTokens: 1000,
+			Input: billing.TokenInputBreakdown{TotalTokens: 1000, UncachedTokens: 1000}},
+	}
+	stored := func() billing.QuotaCycle {
+		database := openDatabase(t, cfg.StateFile)
+		defer database.Close()
+		if count, err := database.requestEventCount(); err != nil || count != 1 {
+			t.Fatalf("request events = %d, err = %v, want 1", count, err)
+		}
+		for _, cycle := range mustLoad(t, database).State.Keys[scope].Cycles {
+			return cycle
+		}
+		t.Fatal("the key has no quota cycle")
+		return billing.QuotaCycle{}
+	}
+
+	store := open()
+	if _, err := store.UpsertPrice(billing.CustomPrice{ModelID: "gpt-5.5", Currency: billing.USD, PriceRates: billing.PriceRates{InputPer1M: 1, OutputPer1M: 2}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SyncKeys([]string{apiKey}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreatePlanWithBindings(billing.Plan{ID: "p", Name: "Plan", Currency: billing.USD,
+		Windows: []billing.QuotaWindow{{Name: "额度", Amount: 5, PeriodSeconds: 86400}}}, []string{scope}); err != nil {
+		t.Fatal(err)
+	}
+	store.Authorize(scope, now)
+	if err := store.RecordUsage(event); err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+	first := stored()
+	if first.Spending.USD != 0.001 || first.UsedRequests != 1 || first.UsedTokens != 1000 {
+		t.Fatalf("charged cycle = %+v", first)
+	}
+
+	store = open()
+	if err := store.RecordUsage(event); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordUsageError(event, billing.RequestError{StatusCode: 502}); err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+	if again := stored(); again != first {
+		t.Fatalf("redelivery changed the cycle: %+v, want %+v", again, first)
+	}
 }
 
 func TestRequestEventsPageOverTheWholeMatch(t *testing.T) {
@@ -426,6 +581,7 @@ func TestEventFilterCountsFollowTheOtherSelections(t *testing.T) {
 func TestRequestEventTokenDetailsRoundTrip(t *testing.T) {
 	db := openTestDB(t)
 	zero, five, hour, input, read, output := int64(0), int64(5), int64(15), int64(40), int64(30), int64(8)
+	audioInput, audioRead, audioOutput := int64(25), int64(12), int64(6)
 	base := requestEvent("scope", eventStart)
 	full := base
 	full.At = eventStart.Add(1)
@@ -434,14 +590,23 @@ func TestRequestEventTokenDetailsRoundTrip(t *testing.T) {
 	full.Cost.ImageInputTokens = &input
 	full.Cost.ImageCacheReadTokens = &read
 	full.Cost.ImageOutputTokens = &output
+	full.Cost.AudioInputTokens = &audioInput
+	full.Cost.AudioCacheReadTokens = &audioRead
+	full.Cost.AudioOutputTokens = &audioOutput
 	full.Cost.CacheWrite1h = .00012
 	full.Cost.ImageInput = .00032
 	full.Cost.ImageCacheRead = .00006
 	full.Cost.ImageOutput = .000256
+	full.Cost.AudioInput = .00025
+	full.Cost.AudioCacheRead = .000036
+	full.Cost.AudioOutput = .00024
 	full.Cost.AppliedCacheWrite1hPer1M = 8
 	full.Cost.AppliedImageInputPer1M = 8
 	full.Cost.AppliedImageCacheReadPer1M = 2
 	full.Cost.AppliedImageOutputPer1M = 32
+	full.Cost.AppliedAudioInputPer1M = 10
+	full.Cost.AppliedAudioCacheReadPer1M = 3
+	full.Cost.AppliedAudioOutputPer1M = 40
 	zeros := base
 	zeros.At = eventStart.Add(2)
 	zeros.Cost.CacheWrite5mTokens = &zero
@@ -449,6 +614,9 @@ func TestRequestEventTokenDetailsRoundTrip(t *testing.T) {
 	zeros.Cost.ImageInputTokens = &zero
 	zeros.Cost.ImageCacheReadTokens = &zero
 	zeros.Cost.ImageOutputTokens = &zero
+	zeros.Cost.AudioInputTokens = &zero
+	zeros.Cost.AudioCacheReadTokens = &zero
+	zeros.Cost.AudioOutputTokens = &zero
 	mustSave(t, db, billing.NewState(), billing.Changes{NormalRequestEvents: []billing.RequestEvent{base, full, zeros}})
 	entries := mustQueryRequestEvents(t, db, billing.RequestEventQuery{}).Entries
 	for i, want := range []billing.Cost{zeros.Cost, full.Cost, base.Cost} {

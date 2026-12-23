@@ -1107,6 +1107,7 @@ dialog.drawer[open] { display: flex; flex-direction: column; }
 .switch-field { display: flex; align-items: center; gap: 8px; color: var(--text-primary); font-size: 13px; margin-top: 16px; }
 .switch-field input { width: auto; }
 .tier-fields { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border-color); }
+.price-modality-note { margin: 8px 0 0; }
 .table-footnote { margin: 12px 0 0; }
 .selection-list, .routing-list {
   width: 100%;
@@ -1542,6 +1543,7 @@ button.column-setting-handle { align-self: stretch; width: 32px; cursor: grab; t
 }
 .cost-tooltip-head { color: var(--text-tertiary); font-size: 11px; border-bottom: 1px solid var(--border-color); }
 .cost-tooltip-grid .num { text-align: right; }
+.cost-tooltip-grid > span:has(.modality-icon) { display: inline-flex; align-items: center; gap: 0.3em; }
 .cost-tooltip-total {
   display: flex;
   justify-content: space-between;
@@ -1760,8 +1762,8 @@ button.column-setting-handle { align-self: stretch; width: 32px; cursor: grab; t
 #keys-body tr.key-deleted .bar-fill { background: var(--text-tertiary); }
 
 .modality-pair { display: inline-flex; align-items: center; justify-content: flex-end; gap: 0.6em; white-space: nowrap; }
-.modality-part { display: inline-flex; align-items: center; gap: 0.25em; }
-.modality-icon { display: inline-flex; align-items: center; vertical-align: middle; }
+.modality-part { display: inline-flex; align-items: center; gap: 0.25em; white-space: nowrap; }
+.modality-icon { display: inline-flex; flex: none; align-items: center; vertical-align: middle; }
 .modality-icon .lucide-icon { width: 1em; height: 1em; }
 .num .modality-pair { width: 100%; }
 

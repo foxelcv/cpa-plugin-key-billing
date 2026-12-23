@@ -23,6 +23,7 @@ type Config struct {
 	RequestEventRetentionDays RetentionDays        `yaml:"request_event_retention_days"`
 	AllowUnpricedModels       bool                 `yaml:"allow_unpriced_models"`
 	AllowUnsyncedKeys         bool                 `yaml:"allow_unsynced_keys"`
+	AudioReferencePrices      bool                 `yaml:"audio_reference_prices"`
 	CNYPerUSD                 ExchangeRate         `yaml:"cny_per_usd"`
 	MaskAPIKeyViewEmails      bool                 `yaml:"mask_api_key_view_emails"`
 	AllowAPIKeyQuotaReset     bool                 `yaml:"allow_api_key_quota_reset"`
@@ -30,6 +31,13 @@ type Config struct {
 	PublicBaseURL             string               `yaml:"public_base_url"`
 	Routing                   RoutingConfig        `yaml:"routing"`
 	ScrubLegacyPlaintext      ScrubLegacyPlaintext `yaml:"scrub_legacy_plaintext"`
+
+	// HostSupportsAudioTokens records the negotiated host capability separately from the YAML switch.
+	HostSupportsAudioTokens bool `yaml:"-" json:"-"`
+}
+
+func (c Config) AllowAudioReferencePrices() bool {
+	return c.AudioReferencePrices && c.HostSupportsAudioTokens
 }
 
 // ScrubLegacyPlaintext controls the one-time physical scrub (VACUUM + WAL checkpoint)

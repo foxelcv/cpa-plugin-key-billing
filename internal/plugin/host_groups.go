@@ -100,16 +100,16 @@ type hostGroupEntry struct {
 
 // credentialAllowList returns the key's effective credential allowlist, or nil when the key does
 // not restrict credentials by ID (then the host group alone decides and nothing is synced).
-func credentialAllowList(decision billing.RoutingDecision) (map[string]struct{}, map[string]struct{}) {
-	if len(decision.CredentialIDs) == 0 || len(decision.CredentialProviders) > 0 {
+func credentialAllowList(routing billing.RouteRule) (map[string]struct{}, map[string]struct{}) {
+	if len(routing.CredentialIDs) == 0 || len(routing.CredentialProviders) > 0 {
 		return nil, nil
 	}
-	allow := make(map[string]struct{}, len(decision.CredentialIDs))
-	for _, ref := range decision.CredentialIDs {
+	allow := make(map[string]struct{}, len(routing.CredentialIDs))
+	for _, ref := range routing.CredentialIDs {
 		allow[strings.ToLower(ref)] = struct{}{}
 	}
-	deny := make(map[string]struct{}, len(decision.DeniedCredentialIDs))
-	for _, ref := range decision.DeniedCredentialIDs {
+	deny := make(map[string]struct{}, len(routing.DeniedCredentialIDs))
+	for _, ref := range routing.DeniedCredentialIDs {
 		deny[strings.ToLower(ref)] = struct{}{}
 	}
 	return allow, deny
@@ -122,10 +122,8 @@ func (a *App) hostGroupEntries() ([]hostGroupEntry, error) {
 	}
 	entries := make([]hostGroupEntry, 0, len(files))
 	for _, file := range files {
-		if file.RuntimeOnly || strings.TrimSpace(file.ID) == "" || strings.TrimSpace(file.AuthIndex) == "" {
-			continue
-		}
-		if credentialSourceFromHost(file) == billing.CredentialSourceAIProviders {
+		// Only a credential backed by a file has metadata to read and save.
+		if file.RuntimeOnly || strings.TrimSpace(file.Path) == "" || strings.TrimSpace(file.ID) == "" || strings.TrimSpace(file.AuthIndex) == "" {
 			continue
 		}
 		meta, errRead := a.readHostAuthFile(file.AuthIndex)
@@ -183,7 +181,7 @@ func (a *App) hostGroupStatus(req ManagementRequest) ManagementResponse {
 		if _, ok := a.store.KeyViewForScope(scope); !ok {
 			continue
 		}
-		allow, deny := credentialAllowList(a.store.ResolveRouting(scope, "", ""))
+		allow, deny := credentialAllowList(a.store.Routing(scope))
 		if allow == nil {
 			continue
 		}
@@ -225,7 +223,7 @@ func (a *App) syncHostGroups(req ManagementRequest) ManagementResponse {
 		return errorResponse(messages.Errorf("API key not found"))
 	}
 	added, removed := []string{}, []string{}
-	allow, deny := credentialAllowList(a.store.ResolveRouting(body.Scope, "", ""))
+	allow, deny := credentialAllowList(a.store.Routing(body.Scope))
 	if allow == nil {
 		return JSONResponse(http.StatusOK, map[string]any{"group": group, "added": added, "removed": removed, "skipped": true})
 	}

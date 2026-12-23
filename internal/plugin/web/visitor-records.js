@@ -221,11 +221,12 @@ function visitorEventTable(entries) {
     const measured = entry.accounting_quality === "complete";
     return {
       entry,
+      account: true,
       cost: entry.cost,
       measured,
       hasCacheWrite,
       input: requestInputTokens(entry.cost),
-      tokens: (value, image) => (measured ? requestEventTokens(value, image) : "—")
+      tokens: (value, modalities) => (measured ? requestEventTokens(value, modalities) : "—")
     };
   };
   return {

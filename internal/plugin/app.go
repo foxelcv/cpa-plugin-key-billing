@@ -4,7 +4,6 @@ import (
 	"container/list"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -16,28 +15,27 @@ import (
 type HostCaller func(method string, payload any) (json.RawMessage, error)
 
 type App struct {
-	store                 *billing.Store
-	hostCaller            HostCaller
-	unsyncedLogged        sync.Map
-	requestOrigins        map[requestOriginKey]*list.Element
-	requestOriginOrder    list.List
-	requestOriginsMu      sync.Mutex
-	routingMu             sync.Mutex
-	credentials           map[string]credentialView
-	credentialIdentities  map[string]billing.CredentialProviderSelector
-	credentialRefsByIndex map[string]string
-	scheduler             subsetScheduler
-	pending               map[string]pendingRouteLog
-	pendingSequence       uint64
-	guardSync             guardSyncStatus
-	disabledHost          disabledHostStatus
+	store              *billing.Store
+	hostCaller         HostCaller
+	unsyncedLogged     sync.Map
+	requestOrigins     map[requestOriginKey]*list.Element
+	requestOriginOrder list.List
+	requestOriginsMu   sync.Mutex
+	routingMu          sync.Mutex
+	directory          credentialDirectory
+	scheduler          subsetScheduler
+	schedulerReject    atomic.Bool
+	pending            map[string]pendingRouteLog
+	pendingSequence    uint64
+	guardSync          guardSyncStatus
+	disabledHost       disabledHostStatus
 	// policySyncBlock is true while the host advertises host.policy.sync_block; every
 	// plugin.register and plugin.reconfigure sets it afresh.
 	policySyncBlock atomic.Bool
 
 	// scrubLegacyPlaintext holds the scrub_legacy_plaintext setting used when the billing
 	// database is opened. It is atomic because the store opens the database from its own
-	// callback while configure holds routingMu.
+	// callback.
 	scrubLegacyPlaintext atomic.Pointer[billing.ScrubLegacyPlaintext]
 }
 
@@ -51,12 +49,9 @@ func NewApp() *App {
 
 func newApp(store *billing.Store) *App {
 	app := &App{
-		store:                 store,
-		requestOrigins:        make(map[requestOriginKey]*list.Element),
-		credentials:           make(map[string]credentialView),
-		credentialIdentities:  make(map[string]billing.CredentialProviderSelector),
-		credentialRefsByIndex: make(map[string]string),
-		pending:               make(map[string]pendingRouteLog),
+		store:          store,
+		requestOrigins: make(map[requestOriginKey]*list.Element),
+		pending:        make(map[string]pendingRouteLog),
 	}
 	if app.store == nil {
 		app.store = billing.NewStore(app.openRepository, app.downloadReferencePrices)
@@ -83,11 +78,12 @@ func (a *App) HandleMethod(method string, request []byte) (response []byte, err 
 	}()
 	switch method {
 	case MethodPluginRegister, MethodPluginReconfigure:
-		if errConfigure := a.configure(request); errConfigure != nil {
-			a.store.AddPluginLog(billing.PluginLogError, "Failed to apply plugin configuration: %v", errConfigure)
-			return nil, errConfigure
+		registration, errRegister := a.register(request)
+		if errRegister != nil {
+			a.store.AddPluginLog(billing.PluginLogError, "Failed to apply plugin configuration: %v", errRegister)
+			return nil, errRegister
 		}
-		return OKEnvelope(a.registration())
+		return OKEnvelope(registration)
 	case MethodRequestInterceptBefore:
 		return a.interceptBeforeAuth(request)
 	case MethodRequestInterceptAfter:
@@ -119,46 +115,42 @@ func (a *App) Shutdown() {
 	a.store.Close()
 }
 
-func (a *App) configure(raw []byte) error {
+// Hosts below schema 13 do not guarantee audio token detail fields on usage.handle.
+const audioReferencePricesSchemaVersion uint32 = 13
+
+func (a *App) register(raw []byte) (Registration, error) {
 	var req LifecycleRequest
 	if len(raw) > 0 {
 		if errUnmarshal := json.Unmarshal(raw, &req); errUnmarshal != nil {
-			return fmt.Errorf("Parse plugin lifecycle request: %w", errUnmarshal)
+			return Registration{}, fmt.Errorf("Parse plugin lifecycle request: %w", errUnmarshal)
 		}
 	}
 	a.policySyncBlock.Store(req.PolicySyncBlock)
 	cfg, errDecode := billing.DecodeConfig(req.ConfigYAML)
 	if errDecode != nil {
-		return errDecode
+		return Registration{}, errDecode
 	}
 	// The store opens the database inside Configure, so publish the setting first.
 	a.scrubLegacyPlaintext.Store(&cfg.ScrubLegacyPlaintext)
-	if errConfigure := func() error {
-		a.routingMu.Lock()
-		defer a.routingMu.Unlock()
-		previous := a.store.ConfigCredentials()
-		if err := a.store.Configure(cfg); err != nil {
-			return err
-		}
-		a.scheduler.configure(cfg.Routing, cfg.Enabled)
-		if loaded := a.store.ConfigCredentials(); !maps.EqualFunc(previous, loaded, func(left, right billing.ConfigCredential) bool {
-			return left.ConfigCredentialDetails == right.ConfigCredentialDetails
-		}) {
-			a.replaceSyncedCredentials(previous, loaded)
-		}
-		return nil
-	}(); errConfigure != nil {
-		return errConfigure
+	schemaVersion := MinSchemaVersion
+	if req.SchemaVersion >= ResponseOmitRequestBodiesSchemaVersion {
+		schemaVersion = min(req.SchemaVersion, SchemaVersion)
 	}
+	cfg.HostSupportsAudioTokens = schemaVersion >= audioReferencePricesSchemaVersion
+	if errConfigure := a.store.Configure(cfg); errConfigure != nil {
+		return Registration{}, errConfigure
+	}
+	a.scheduler.configure(cfg.Routing, cfg.Enabled)
 	// Refresh records its result; a download failure does not disable custom prices.
 	_, _ = a.store.EnsureReferencePrices()
-	return nil
+	a.schedulerReject.Store(schemaVersion >= SchedulerRejectSchemaVersion)
+	return registration(schemaVersion, cfg.Enabled), nil
 }
 
-func (a *App) registration() Registration {
+func registration(schemaVersion uint32, enabled bool) Registration {
 	defaults := billing.DefaultConfig()
 	return Registration{
-		SchemaVersion: SchemaVersion,
+		SchemaVersion: schemaVersion,
 		PolicySource:  guardSource,
 		Metadata: Metadata{
 			Name:             PluginName,
@@ -196,6 +188,12 @@ func (a *App) registration() Registration {
 					Default:     defaults.AllowUnsyncedKeys,
 					Type:        "boolean",
 					Description: "Admit API keys that CLIProxyAPI accepts but key billing has not synced yet; off refuses them until the key list is synced",
+				},
+				{
+					Name:        "audio_reference_prices",
+					Default:     defaults.AudioReferencePrices,
+					Type:        "boolean",
+					Description: "Use models.dev reference prices with separate audio token rates when the host supports schema 13 or newer",
 				},
 				{
 					Name:        "cny_per_usd",
@@ -251,16 +249,17 @@ func (a *App) registration() Registration {
 			},
 		},
 		Capabilities: Capabilities{
-			RequestInterceptor:               true,
-			RequestInterceptorOmitBodyBefore: true,
-			RequestInterceptorOmitBodyAfter:  true,
-			ResponseInterceptor:              a.store.Enabled(),
-			RequestLifecyclePlugin:           true,
-			UsagePlugin:                      true,
-			ManagementAPI:                    true,
-			Scheduler:                        true,
-			SchedulerAcrossPriorities:        true,
-			QuotaProvider:                    true,
+			RequestInterceptor:                   true,
+			RequestInterceptorOmitBodyBefore:     true,
+			RequestInterceptorOmitBodyAfter:      true,
+			ResponseInterceptor:                  enabled,
+			ResponseInterceptorOmitRequestBodies: enabled && schemaVersion >= ResponseOmitRequestBodiesSchemaVersion,
+			RequestLifecyclePlugin:               true,
+			UsagePlugin:                          true,
+			ManagementAPI:                        true,
+			Scheduler:                            true,
+			SchedulerAcrossPriorities:            true,
+			QuotaProvider:                        true,
 		},
 	}
 }

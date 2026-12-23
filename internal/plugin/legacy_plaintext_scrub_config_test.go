@@ -3,6 +3,7 @@ package plugin
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"testing"
 )
@@ -21,6 +22,9 @@ func TestScrubLegacyPlaintextConfigReachesDatabaseOpen(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app := NewApp()
+			app.SetHostCaller(func(method string, _ any) (json.RawMessage, error) {
+				return nil, errors.New("unsupported host callback " + method)
+			})
 			t.Cleanup(app.Shutdown)
 			statePath := filepath.Join(t.TempDir(), "state.db")
 			configYAML := "enabled: true\nstate_file: \"" + statePath + "\"\n" + tc.config
