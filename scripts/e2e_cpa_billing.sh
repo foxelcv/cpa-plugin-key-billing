@@ -1295,8 +1295,24 @@ assert_shared_quota() {
 assert_headless_price_admission() {
   local port="$1" runtime_dir="$2" client header_line body endpoint http_status
   local -a headers
-  # This registered test model has no custom or models.dev reference price. No panel, model
-  # price setup or key synchronization has happened yet.
+  # No panel has synchronized the keys yet, so the first request is refused.
+  body="$(request_body chat "e2e-chat-to-chat-nonstream" false "Reply with exactly OK.")"
+  http_status="$(curl -sS --max-time 30 -H "Authorization: Bearer e2e-downstream-key" \
+    -H "Content-Type: application/json" --data "$body" \
+    --output "$runtime_dir/unsynced-key.json" --write-out '%{http_code}' \
+    "http://127.0.0.1:$port/v1/chat/completions")"
+  if [[ "$http_status" != "403" ]] ||
+    ! jq -e '.error.code == "api_key_not_synced"' "$runtime_dir/unsynced-key.json" >/dev/null; then
+    echo "未同步 API Key 的拦截失败，HTTP ${http_status}。" >&2
+    return 1
+  fi
+  log_step "未访问前端：拒绝未同步的 API Key"
+  management_call POST "$port" "/v0/management/plugins/cpa-key-billing/keys/sync" \
+    -H "Content-Type: application/json" \
+    --data '{"keys":["e2e-downstream-key","e2e-shared-key"]}' >/dev/null
+
+  # This registered test model has no custom or models.dev reference price, and no
+  # panel has configured one.
   for client in chat responses anthropic gemini; do
     headers=()
     while IFS= read -r header_line; do
@@ -1315,7 +1331,7 @@ assert_headless_price_admission() {
       return 1
     fi
   done
-  log_step "未访问前端：4 种协议均拒绝未定价模型"
+  log_step "同步 API Key 后：4 种协议均拒绝未定价模型"
 }
 
 # allow_unpriced_models admits a model without a price and records its usage at
@@ -1785,7 +1801,7 @@ run_target() {
       "$account_prices_file" >/dev/null ||
     ! jq -e --argjson expected "$expected_requests" '
       .total == $expected and (.entries | length) == $expected and
-      all(.entries[]; .scope == "" and (has("auth_index") | not) and has("cost")) and
+      all(.entries[]; (has("scope") | not) and (has("auth_index") | not) and has("cost")) and
       any(.entries[]; has("executor_type")) and any(.entries[]; has("credential"))
     ' "$account_events_file" >/dev/null; then
     echo "CLIProxyAPI ${host_label} 的 API Key 自助查询范围或响应字段不正确。" >&2
