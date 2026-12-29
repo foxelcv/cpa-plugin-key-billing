@@ -107,8 +107,18 @@ func openSharedAccountsApp(t *testing.T, path string, maskEmails bool) *App {
 	return app
 }
 
+func setVisitorHistory(t *testing.T, app *App, mode string) {
+	t.Helper()
+	for _, key := range []string{accountTestKeyA, accountTestKeyB} {
+		if err := app.store.SetVisitorHistory(billing.CallerScope(key), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // sharedAccountsApp has both keys using one codex auth file, one disabled and one cooling claude file,
-// and one configured provider; key A's routing denies an auth file and a provider.
+// and one configured provider; key A's routing denies an auth file and a provider. Each key's page counts
+// its own requests only, the strictest choice of visitor history.
 func sharedAccountsApp(t *testing.T, maskEmails bool) (*App, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "state.db")
@@ -187,5 +197,6 @@ func sharedAccountsApp(t *testing.T, maskEmails bool) (*App, string) {
 			publishUsageRecord(t, app, record)
 		}
 	}
+	setVisitorHistory(t, app, billing.VisitorHistoryKeyScoped)
 	return app, path
 }

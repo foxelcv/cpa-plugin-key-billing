@@ -23,12 +23,13 @@ var (
 
 // Administrators and visitors share handlers, so isolating visitors must not touch a byte of what
 // administrators read. The golden file was recorded before the isolation change; it has no update
-// switch, because regenerating it would accept exactly the regressions it exists to catch. Two approved
-// changes were compared field by field and recorded since: the key list lost visitor_history, and
-// request events gained the audio costs, generate, selection_id and measurements of upstream v1.5.6.
+// switch, because regenerating it would accept exactly the regressions it exists to catch. One approved
+// change was compared field by field and recorded since: request events gained the audio costs, generate,
+// selection_id and measurements of upstream v1.5.6.
 func TestAdminResponsesUnchanged(t *testing.T) {
 	app, databasePath := sharedAccountsApp(t, true)
 	own, other := billing.CallerScope(accountTestKeyA), billing.CallerScope(accountTestKeyB)
+	setVisitorHistory(t, app, billing.VisitorHistorySinceCreated)
 	resetQuery := url.Values{"auth_index": {fixtureSharedIndex}, "auth_name": {"shared@example.com.json"}, "auth_revision": {"2026-03-01T00:00:00Z"}}
 	index := func(value string) url.Values { return url.Values{"auth_index": {value}} }
 	ref := func(id string) url.Values { return url.Values{"credential_ref": {billing.CredentialFingerprint(id)}} }

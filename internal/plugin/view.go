@@ -171,6 +171,7 @@ func (a *App) usageModels(req ManagementRequest, access viewAccess) ManagementRe
 	if access.APIKey && !access.Tracked {
 		return apiKeyUnauthorized()
 	}
+	scope := access.usageScope()
 	query := billing.UsageQuery{ModelMatch: billing.ModelMatch{Include: req.Query["include"], Exclude: req.Query["exclude"]}}
 	if err := timeRangeParams(req.Query, &query.From, &query.To); err != nil {
 		return viewErrorResponse(access, err)
@@ -185,7 +186,8 @@ func (a *App) usageModels(req ManagementRequest, access viewAccess) ManagementRe
 			if req.Query.Has("quota") {
 				query.Provider = authCategory(selected.Provider)
 			}
-			query.From = a.visitorAccountFrom(query.From, query.To)
+			policy := a.visitorUsage(access)
+			scope, query.From = policy.Scope, policy.from(query.From, query.To)
 		}
 	} else {
 		query.AuthIndex, query.Provider = strings.TrimSpace(req.Query.Get("auth_index")), strings.TrimSpace(req.Query.Get("provider"))
@@ -202,7 +204,7 @@ func (a *App) usageModels(req ManagementRequest, access viewAccess) ManagementRe
 			query.KeyScopes = []string{key}
 		}
 	}
-	scope, values := access.usageScope(), req.Query["value"]
+	values := req.Query["value"]
 	switch dimension := req.Query.Get("dimension"); {
 	case dimension == "":
 	case len(values) == 0:

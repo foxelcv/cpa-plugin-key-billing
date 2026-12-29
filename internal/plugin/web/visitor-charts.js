@@ -61,7 +61,7 @@ function visitorBars(points, { label, format, maximum, average = false, height =
   let left = 0, step = 1, dragged = null, range = null;
   const { host, showTip } = visitorChart({ role: "img", tabindex: onSelect ? "0" : null, "aria-label": label }, (width) => {
     const ceiling = maximum || chartCeiling(Math.max(...points.map((point) => point.value)));
-    left = Math.max(...[ceiling, ceiling / 2].map((tick) => String(format(tick)).length)) * 7 + 10;
+    left = Math.max(...[ceiling, ceiling / 2].map((tick) => String(format(tick)).length)) * 7 + 14;
     step = (width - left) / points.length;
     const bar = Math.min(26, Math.max(1, step - Math.min(4, step * 0.3)));
     const baseline = height - bottom;

@@ -157,20 +157,28 @@ type visitorResetCredit struct {
 	ExpiresAt string `json:"expires_at"`
 }
 
-// A row tells what remains of the account and what this key used, never what the account used.
+// A row tells what remains of the account and what was used: by this key, or by the whole account where
+// visitorUsagePolicy counts it. Only then does it have an estimate.
 type visitorQuotaRow struct {
-	Label            string             `json:"label,omitempty"`
-	GroupLabel       string             `json:"group_label,omitempty"`
-	LabelMessage     messages.Message   `json:"label_message,omitzero"`
-	GroupMessage     messages.Message   `json:"group_message,omitzero"`
-	LabelPrefix      string             `json:"label_prefix,omitempty"`
-	RemainingPercent *float64           `json:"remaining_percent,omitempty"`
-	ResetAt          string             `json:"reset_at,omitempty"`
-	WindowSeconds    int64              `json:"window_seconds,omitempty"`
-	ObservedAt       time.Time          `json:"observed_at,omitzero"`
-	Meter            *visitorQuotaMeter `json:"meter,omitempty"`
-	Usage            *visitorUsageTotal `json:"usage,omitempty"`
-	UsageQuery       *visitorUsageQuery `json:"usage_query,omitempty"`
+	Label            string                `json:"label,omitempty"`
+	GroupLabel       string                `json:"group_label,omitempty"`
+	LabelMessage     messages.Message      `json:"label_message,omitzero"`
+	GroupMessage     messages.Message      `json:"group_message,omitzero"`
+	LabelPrefix      string                `json:"label_prefix,omitempty"`
+	RemainingPercent *float64              `json:"remaining_percent,omitempty"`
+	ResetAt          string                `json:"reset_at,omitempty"`
+	WindowSeconds    int64                 `json:"window_seconds,omitempty"`
+	ObservedAt       time.Time             `json:"observed_at,omitzero"`
+	Meter            *visitorQuotaMeter    `json:"meter,omitempty"`
+	Usage            *visitorUsageTotal    `json:"usage,omitempty"`
+	UsageQuery       *visitorUsageQuery    `json:"usage_query,omitempty"`
+	Estimate         *visitorQuotaEstimate `json:"estimate,omitempty"`
+}
+
+type visitorQuotaEstimate struct {
+	UsedPercent float64           `json:"used_percent"`
+	Used        visitorUsageTotal `json:"used"`
+	Full        visitorUsageTotal `json:"full"`
 }
 
 type visitorQuotaMeter struct {
@@ -207,6 +215,10 @@ func newVisitorQuota(scope string, quota *authFileQuota) *visitorQuota {
 		if row.UsageQuery != nil {
 			query := newVisitorUsageQuery(scope, *row.UsageQuery)
 			item.UsageQuery = &query
+		}
+		if row.Estimate != nil {
+			item.Estimate = &visitorQuotaEstimate{UsedPercent: row.Estimate.UsedPercent, Used: visitorUsageTotal(row.Estimate.Used),
+				Full: visitorUsageTotal(row.Estimate.Full)}
 		}
 		view.Quota[i] = item
 	}

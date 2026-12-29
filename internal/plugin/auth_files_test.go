@@ -242,6 +242,7 @@ func TestAuthFilesStatisticsFollowTimeRangeAndAccountScope(t *testing.T) {
 		}
 		publishUsageRecord(t, app, record)
 	}
+	setVisitorHistory(t, app, billing.VisitorHistoryKeyScoped)
 	if _, err := app.store.UpsertPrice(billing.CustomPrice{ModelID: "gpt-5.5", PriceRates: billing.PriceRates{InputPer1M: 99}}); err != nil {
 		t.Fatal(err)
 	}

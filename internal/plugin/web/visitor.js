@@ -142,6 +142,7 @@ function subscriptionQuotaWindows(subscription) {
         metric: balance.metric,
         label: metric.label,
         percent: remainingQuota(balance.used_percent).percent,
+        used: metric.format(balance.used, balance.currency),
         remaining: metric.format(balance.remaining, balance.currency),
         limit: metric.format(balance.limit, balance.currency)
       };
@@ -165,45 +166,40 @@ function accountQuotaWindows(file) {
       percent: elapsed ? 100 : (row.remaining_percent ?? null),
       resetAt: elapsed ? NaN : Date.parse(row.reset_at),
       seconds: row.window_seconds || 0,
+      // An elapsed window's figures belong to its last period.
+      counted: true,
+      usage: elapsed ? null : row.usage || null,
+      estimate: elapsed ? null : row.estimate || null,
       general:
         !row.label_prefix && !row.group_label && !row.group_message && VISITOR_GENERAL_WINDOWS.includes(row.label_message?.message_key)
     };
   });
 }
 
-function quotaPace({ percent, resetAt, seconds }) {
+// The share of a window's time that is left.
+function quotaTimeLeft({ resetAt, seconds }) {
   const left = (resetAt - Date.now()) / 1000;
-  if (percent == null || !(left > 0) || !(seconds > 0)) return { timeLeft: null, exhausts: null };
-  const elapsed = Math.max(0, seconds - left);
-  // The first minutes of a window say too little about its rate.
-  const lasts = percent < 100 && elapsed > seconds * 0.03 ? (percent * elapsed) / (100 - percent) : Infinity;
-  return { timeLeft: Math.min(100, (left * 100) / seconds), exhausts: percent > 0 && lasts < left ? lasts : null };
+  return left > 0 && seconds > 0 ? Math.min(100, (left * 100) / seconds) : null;
 }
 
-function quotaResetText({ resetAt }) {
+function quotaResetText({ resetAt, pooled }, { date = false } = {}) {
   if (!Number.isFinite(resetAt)) return m("ui.not_started");
   const left = (resetAt - Date.now()) / 1000;
-  return left > 0 ? m("visitor.resets_in_value", { v0: visitorDuration(left) }) : m("ui.quota_reset_elapsed");
-}
-
-// The label already names the reset, so the value holds only the time left and the date.
-function quotaResetFact(window) {
-  const left = (window.resetAt - Date.now()) / 1000;
-  return left > 0
-    ? [m("visitor.in_value", { v0: visitorDuration(left) }), compactResetDate(new Date(window.resetAt))]
-    : [quotaResetText(window)];
+  if (left <= 0) return m("ui.quota_reset_elapsed");
+  const text = m(pooled > 1 ? "visitor.next_resets_in_value" : "visitor.resets_in_value", { v0: visitorDuration(left) });
+  return date ? [text, el("span", { class: "visitor-window-date" }, DISPLAY_SEPARATOR, compactResetDate(new Date(resetAt)))] : text;
 }
 
 function quotaPercent(percent) { return percent == null ? "—" : [percent.toFixed(0), el("small", {}, "%")]; }
 
-// The fill is the quota left and the notch the time left, so a fill short of the notch runs out early.
+// The fill is the quota left and the notch the time left.
 function visitorMeter(window, { large = false, name = window.name } = {}) {
   const { percent } = window;
-  const { timeLeft } = quotaPace(window);
+  const timeLeft = percent == null || window.averaged ? null : quotaTimeLeft(window);
   return el(
     "div",
     {
-      class: "visitor-meter " + (percent == null ? "" : quotaLevel(percent)) + (large ? " large" : ""),
+      class: ["visitor-meter", percent != null && quotaLevel(percent), large && "large"].filter(Boolean).join(" "),
       role: "progressbar",
       "aria-label": name,
       "aria-valuemin": "0",
@@ -211,13 +207,144 @@ function visitorMeter(window, { large = false, name = window.name } = {}) {
       "aria-valuenow": percent == null ? null : Math.round(percent)
     },
     el("i", { style: "width:" + (percent ?? 0) + "%" }),
-    timeLeft != null && !window.averaged && el("b", { style: "left:" + timeLeft + "%" })
+    timeLeft != null && el("b", { style: "left:" + timeLeft + "%" })
   );
 }
 
-function quotaForecastTag(window) {
-  const { exhausts } = window.averaged ? {} : quotaPace(window);
-  return exhausts ? visitorTag("warn", m("visitor.exhausts_in_value", { v0: visitorDuration(exhausts) }), "triangle-alert") : null;
+// The key's visitor history setting decides whose requests count towards an account and whether estimates show.
+function visitorOwnUsage() { return resources.account.profile.value?.visitor_history === "key_scoped"; }
+
+function visitorEstimatesAllowed() { return resources.account.profile.value?.show_auth_estimates === true; }
+
+function accountUsageLabel() {
+  if (visitorOwnUsage()) return m("visitor.this_key_30_days");
+  const { visitor_history: mode, created_at: createdAt } = resources.account.profile.value || {};
+  const created = Date.parse(createdAt);
+  if (mode !== "full" && created > Date.now() - 30 * VISITOR_DAY_MS)
+    return m("visitor.account_since_value", { v0: compactResetDate(new Date(created)).slice(0, 5) });
+  return m("visitor.account_30_days");
+}
+
+function visitorEstimating() { return visitorChoice("quota-estimate", false); }
+
+// Estimates are always in the page and only this class shows them, so the switch neither repaints nor moves anything.
+function showVisitorEstimates() {
+  document.body.classList.toggle("visitor-estimates", visitorEstimatesAllowed() && visitorEstimating());
+  for (const input of document.querySelectorAll(".visitor-switch input")) input.checked = visitorEstimating();
+}
+
+function visitorTokenCount(usage) { return tokens(Math.round(usage.tokens)) + " Token"; }
+
+function visitorUsedLabel({ pooled }) {
+  if (visitorOwnUsage()) return m("visitor.this_key_used");
+  return m(pooled > 1 ? "visitor.total_used" : "ui.quota_used");
+}
+
+// The money beside the share left: exact for a plan's own limit, estimated for an account.
+function visitorWindowMoney({ limits = [], counted, estimate, estimated, pooled }) {
+  if (limits.length === 1)
+    return el(
+      "span",
+      { class: "visitor-window-money" },
+      el("span", {}, VISITOR_LEFT_LABELS[limits[0].metric]),
+      el("b", {}, limits[0].remaining)
+    );
+  if (!counted || !visitorEstimatesAllowed()) return null;
+  const left = estimate && { cost_usd: Math.max(0, estimate.full.cost_usd - estimate.used.cost_usd), charged_in: estimate.full.charged_in };
+  return el(
+    "span",
+    { class: "visitor-window-money visitor-estimate", "data-tip": estimate ? null : m("ui.quota_estimate_unavailable") },
+    el(
+      "span",
+      {},
+      m("visitor.estimated_left"),
+      estimated < pooled &&
+        el("span", { class: "visitor-window-count" }, DISPLAY_SEPARATOR, m("visitor.account_count", { count: estimated })),
+      estimate &&
+        el("span", { class: "visitor-window-full" }, DISPLAY_SEPARATOR, m("ui.quota_estimate_full", { v0: quotaMoney(estimate.full) }))
+    ),
+    el("b", {}, estimate ? "≈ " + quotaMoney(left) : "—")
+  );
+}
+
+function visitorWindowUsed(window) {
+  const { limits = [], usage, counted } = window;
+  const [limit] = limits.length === 1 ? limits : [];
+  if (!limit && !counted) return null;
+  const used = limit
+    ? el("b", {}, limit.used)
+    : usage ? [el("b", {}, visitorTokenCount(usage)), el("b", {}, quotaMoney(usage))] : el("b", {}, "—");
+  return el(
+    "span",
+    { class: "visitor-window-used" },
+    el("span", {}, limit ? m("ui.quota_used") : visitorUsedLabel(window), used),
+    limit && el("span", {}, m("visitor.limit_value", { v0: limit.limit }))
+  );
+}
+
+// One layout for a quota window at every size: the share left, what is used, then the money it stands for.
+function visitorWindow(window, { tag = "div", className = "visitor-cell", large = false } = {}) {
+  const { name, scope, limits = [], averaged } = window;
+  return el(
+    tag,
+    { class: "visitor-window " + className + (large ? " large" : "") },
+    el(
+      "span",
+      { class: "visitor-window-top" },
+      el(large ? "h2" : "span", {}, name, scope && visitorNote(scope)),
+      el("span", {}, quotaResetText(window, { date: large }))
+    ),
+    el(
+      "span",
+      { class: "visitor-window-main" },
+      el(
+        "span",
+        { class: "visitor-window-share" },
+        el("b", {}, quotaPercent(window.percent)),
+        m(averaged ? "visitor.average_left" : "visitor.left")
+      ),
+      visitorWindowMoney(window)
+    ),
+    visitorMeter(window, { large }),
+    limits.length > 1 &&
+      el(
+        "span",
+        { class: "visitor-window-limits" },
+        limits.map(({ metric, remaining, limit }) =>
+          el("span", {}, el("span", {}, VISITOR_LEFT_LABELS[metric]), el("span", {}, el("b", {}, remaining), DISPLAY_SLASH, limit))
+        )
+      ),
+    visitorWindowUsed(window)
+  );
+}
+
+// One switch for the estimates of every account, on the overview and in the account panel.
+function visitorEstimateSwitch(accounts) {
+  // The stored choice and the permission belong to the key, which is known by the time a switch is drawn.
+  showVisitorEstimates();
+  if (!visitorEstimatesAllowed() || !accounts.some(({ windows }) => windows.some(({ usage }) => usage))) return null;
+  const input = el("input", {
+    type: "checkbox",
+    role: "switch",
+    checked: visitorEstimating(),
+    onchange: (event) => {
+      setVisitorChoice("quota-estimate", event.currentTarget.checked);
+      showVisitorEstimates();
+    }
+  });
+  return el("label", { class: "visitor-switch" }, m("ui.quota_estimate"), switchControl({ input }));
+}
+
+function visitorQuotaLegend(windows) {
+  if (!windows.length) return null;
+  const item = (name, label) => el("span", {}, el("i", { class: name }), label);
+  return el(
+    "div",
+    { class: "visitor-legend", "aria-hidden": "true" },
+    item("fill", m("visitor.quota_left")),
+    windows.some(({ counted }) => counted) && item("used", m("ui.quota_used")),
+    windows.some((window) => !window.averaged) && item("notch", m("visitor.time_left"))
+  );
 }
 
 function visitorAccounts() {

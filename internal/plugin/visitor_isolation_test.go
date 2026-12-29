@@ -8,12 +8,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -145,8 +146,9 @@ var visitorForbiddenFields = []string{"auth_index", "credential_ref", "config_re
 	"note", "priority", "weight", "estimate", "own_share", "account", "scope",
 	"generate", "selection_id", "measurements", "weight_editable"}
 
-// Everything the other key or only an administrator may see is marked in the fixture.
-func assertVisitorBody(t *testing.T, body []byte, maskEmails bool) {
+// Everything the other key or only an administrator may see is marked in the fixture. A page that counts whole
+// accounts reads their usage by every key, by model and with estimates, but still not who used them.
+func assertVisitorBody(t *testing.T, body []byte, maskEmails, wholeAccount bool) {
 	t.Helper()
 	forbidden := []string{"marker", "sha256:", fixtureSelectionID, fixtureRelayKey, fixtureDeniedKey, "sk-rel", "9f3e", "sk-den", "7c1d",
 		billing.CallerScope(accountTestKeyA), billing.CallerScope(accountTestKeyB), billing.PreviewKey(accountTestKeyB),
@@ -156,6 +158,9 @@ func assertVisitorBody(t *testing.T, body []byte, maskEmails bool) {
 	}
 	// Key A may use the API key file, so routing names it.
 	text := strings.ReplaceAll(string(body), `"marker-key"`, "")
+	if wholeAccount {
+		text = strings.ReplaceAll(text, `"model":"`+fixtureMarkerModel+`"`, "")
+	}
 	for _, secret := range forbidden {
 		if strings.Contains(text, secret) {
 			t.Errorf("response holds %q", secret)
@@ -166,7 +171,7 @@ func assertVisitorBody(t *testing.T, body []byte, maskEmails bool) {
 		t.Fatal(err)
 	}
 	walkJSON("", decoded, func(path, name string, value any) {
-		if slices.Contains(visitorForbiddenFields, name) {
+		if slices.Contains(visitorForbiddenFields, name) && !(wholeAccount && name == "estimate") {
 			t.Errorf("response has the field %s", path)
 		}
 		number, ok := value.(float64)
@@ -174,12 +179,13 @@ func assertVisitorBody(t *testing.T, body []byte, maskEmails bool) {
 			return
 		}
 		switch {
+		case (name == "in_flight" || name == "current") && number > 1:
+			t.Errorf("%s = %v counts another key's requests", path, number)
+		case wholeAccount:
 		case number > 1000000, number == 98765.25:
 			t.Errorf("%s = %v is not the key's own usage", path, number)
 		case strings.Contains(path, "cost") && !strings.Contains(path, "_per_1m") && !strings.HasSuffix(path, "_tokens") && number > 1:
 			t.Errorf("%s = %v is not the key's own cost", path, number)
-		case (name == "in_flight" || name == "current") && number > 1:
-			t.Errorf("%s = %v counts another key's requests", path, number)
 		case (name == "requests" || name == "total" || name == "all") && number > 4:
 			t.Errorf("%s = %v counts another key's requests", path, number)
 		}
@@ -195,9 +201,34 @@ func TestVisitorEndpointsIsolateKeys(t *testing.T) {
 				if response.StatusCode != http.StatusOK {
 					t.Errorf("status = %d: %s", response.StatusCode, response.Body)
 				}
-				assertVisitorBody(t, response.Body, maskEmails)
+				assertVisitorBody(t, response.Body, maskEmails, false)
 			})
 		}
+	}
+}
+
+// Showing whole accounts changes what an account's usage counts, and nothing else on the page.
+func TestVisitorEndpointsIsolateKeysThatSeeWholeAccounts(t *testing.T) {
+	app, _ := sharedAccountsApp(t, true)
+	for _, call := range visitorCalls(true) {
+		t.Run(call.path+"?"+call.query.Encode(), func(t *testing.T) {
+			wholeAccount := slices.Contains([]string{routeAuthFiles, routeAuthFileHistory, routeAuthQuota}, call.path) ||
+				call.path == routeUsageModels && call.query.Has("account_id")
+			setVisitorHistory(t, app, billing.VisitorHistoryKeyScoped)
+			var own []byte
+			if call.path != routeAuthQuotaReset {
+				own = callVisitor(t, app, call.path, accountTestKeyA, call.query, call.headers).Body
+			}
+			setVisitorHistory(t, app, billing.VisitorHistoryFull)
+			response := callVisitor(t, app, call.path, accountTestKeyA, call.query, call.headers)
+			if response.StatusCode != http.StatusOK {
+				t.Errorf("status = %d: %s", response.StatusCode, response.Body)
+			}
+			assertVisitorBody(t, response.Body, true, wholeAccount)
+			if own != nil && call.path != routeProfile && bytes.Equal(own, response.Body) == wholeAccount {
+				t.Errorf("showing whole accounts changes the response: %t, want %t\nown   %s\nwhole %s", !wholeAccount, wholeAccount, own, response.Body)
+			}
+		})
 	}
 }
 
@@ -225,82 +256,142 @@ func visitorAccounts(t *testing.T, app *App, apiKey string, query url.Values) ma
 	return accounts
 }
 
-// Earlier versions let an administrator show visitors the whole account's usage. The stored choice no
-// longer changes anything, not even for keys that never recorded when they were created.
-func TestVisitorAccountUsageCountsOwnRequestsOnly(t *testing.T) {
+func TestVisitorHistoryChoosesWhatAccountsCount(t *testing.T) {
 	app, path := sharedAccountsApp(t, true)
 	app.Shutdown()
-	for _, mode := range []string{"full", "since_created", "key_scoped", ""} {
-		for i, createdAt := range []int64{0, fixtureNow.Add(-10 * 24 * time.Hour).UnixNano()} {
-			t.Run(fmt.Sprintf("%s created %d", mode, createdAt), func(t *testing.T) {
-				database, err := sql.Open("sqlite3", path)
-				if err != nil {
-					t.Fatal(err)
+	const both, day = fixtureOwnTokens + fixtureOtherTokens, 24 * time.Hour
+	monthAgo := fixtureNow.Add(-quotaHistoryRange)
+	for _, tc := range []struct {
+		name, stored string
+		created      time.Time
+		mode         string
+		from         time.Time
+		tokens       int64 // since from
+		windowTokens int64
+		models       []string
+	}{
+		{"full", "full", fixtureNow.Add(-10 * day), "full", monthAgo, both, both, []string{"gpt-5.5", fixtureMarkerModel}},
+		{"full without a creation time", "full", time.Time{}, "full", monthAgo, both, both, []string{"gpt-5.5", fixtureMarkerModel}},
+		{"since created", "since_created", fixtureNow.Add(-10 * day), "since_created", fixtureNow.Add(-10 * day), both, both, []string{"gpt-5.5", fixtureMarkerModel}},
+		{"since created long ago", "since_created", fixtureNow.Add(-40 * day), "since_created", monthAgo, both, both, []string{"gpt-5.5", fixtureMarkerModel}},
+		// The key's own request is older than the key here, and only the open windows still count it.
+		{"since created just now", "since_created", fixtureNow.Add(-45 * time.Minute), "since_created", fixtureNow.Add(-45 * time.Minute),
+			fixtureOtherTokens, both, []string{fixtureMarkerModel}},
+		{"since created after the store's clock", "since_created", fixtureNow.Add(time.Minute), "since_created", fixtureNow.Add(-time.Nanosecond), 0, both, nil},
+		{"unset", "", fixtureNow.Add(-10 * day), "since_created", fixtureNow.Add(-10 * day), both, both, []string{"gpt-5.5", fixtureMarkerModel}},
+		{"since created without a creation time", "since_created", time.Time{}, "key_scoped", monthAgo, fixtureOwnTokens, fixtureOwnTokens, []string{"gpt-5.5"}},
+		{"key scoped", "key_scoped", fixtureNow.Add(-10 * day), "key_scoped", monthAgo, fixtureOwnTokens, fixtureOwnTokens, []string{"gpt-5.5"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			database, err := sql.Open("sqlite3", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var createdAt int64
+			if !tc.created.IsZero() {
+				createdAt = tc.created.UnixNano()
+			}
+			_, err = database.Exec("UPDATE api_keys SET visitor_history = ?, created_at = ?", tc.stored, createdAt)
+			database.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			app := openSharedAccountsApp(t, path, true)
+			defer app.Shutdown()
+			estimates := tc.mode != "key_scoped"
+
+			profile := visitorJSON(t, app, routeProfile, accountTestKeyA, nil)
+			created, _ := profile["created_at"].(string)
+			if shown, _ := profile["show_auth_estimates"].(bool); profile["visitor_history"] != tc.mode || shown != estimates ||
+				(created == "") != tc.created.IsZero() || created != "" && created != tc.created.Format(time.RFC3339Nano) {
+				t.Errorf("profile = %v", profile)
+			}
+
+			id := contractAccountID(accountTestKeyA, fixtureSharedIndex)
+			account := visitorAccounts(t, app, accountTestKeyA, nil)[id]
+			if account == nil {
+				t.Fatal("shared account is missing")
+			}
+			if usage := account["usage"].(map[string]any); usage["input_tokens"] != float64(tc.tokens) {
+				t.Errorf("list usage = %v, want %d tokens", usage, tc.tokens)
+			}
+			refreshed := visitorJSON(t, app, routeAuthQuota, accountTestKeyA, url.Values{"account_id": {id}})
+			for _, item := range slices.Concat(account["quota"].(map[string]any)["quota"].([]any), refreshed["quota"].([]any)) {
+				row := item.(map[string]any)
+				if usage := row["usage"].(map[string]any); usage["tokens"] != float64(tc.windowTokens) {
+					t.Errorf("quota window usage = %v, want %d tokens", usage, tc.windowTokens)
 				}
-				_, err = database.Exec("UPDATE api_keys SET visitor_history = ?, created_at = ?", mode, createdAt)
-				database.Close()
-				if err != nil {
-					t.Fatal(err)
+				estimate, exists := row["estimate"].(map[string]any)
+				if exists != estimates {
+					t.Fatalf("quota window estimate = %v, want one: %t", row["estimate"], estimates)
 				}
-				app := openSharedAccountsApp(t, path, true)
-				defer app.Shutdown()
-				id := contractAccountID(accountTestKeyA, fixtureSharedIndex)
-				account := visitorAccounts(t, app, accountTestKeyA, nil)[id]
-				if account == nil {
-					t.Fatal("shared account is missing")
+				if used := 100 - row["remaining_percent"].(float64); exists && (estimate["used_percent"] != used || !reflect.DeepEqual(estimate["used"], row["usage"]) ||
+					estimate["full"].(map[string]any)["tokens"] != math.Round(float64(tc.windowTokens)*(100/used))) {
+					t.Errorf("quota window estimate = %v of %v", estimate, row)
 				}
-				if usage := account["usage"].(map[string]any); usage["requests"] != 1.0 || usage["input_tokens"] != float64(fixtureOwnTokens) {
-					t.Errorf("list usage = %v", usage)
-				}
-				for _, row := range account["quota"].(map[string]any)["quota"].([]any) {
-					if usage := row.(map[string]any)["usage"].(map[string]any); usage["tokens"] != float64(fixtureOwnTokens) {
-						t.Errorf("quota window usage = %v", usage)
+			}
+
+			history := visitorJSON(t, app, routeAuthFileHistory, accountTestKeyA, url.Values{"account_id": {id}})
+			if usage := history["usage"].(map[string]any); usage["input_tokens"] != float64(tc.tokens) || history["from"] != tc.from.Format(time.RFC3339Nano) {
+				t.Errorf("history from %v = %v, want %d tokens from %v", history["from"], usage, tc.tokens, tc.from)
+			}
+			windows := history["windows"].([]any)
+			if len(windows) != 2 {
+				t.Fatalf("history windows = %v", windows)
+			}
+			for _, window := range windows {
+				for _, period := range window.(map[string]any)["periods"].([]any) {
+					if usage := period.(map[string]any)["usage"].(map[string]any); usage["tokens"] != float64(tc.windowTokens) {
+						t.Errorf("period usage = %v, want %d tokens", usage, tc.windowTokens)
 					}
 				}
-				history := visitorJSON(t, app, routeAuthFileHistory, accountTestKeyA, url.Values{"account_id": {id}})
-				if usage := history["usage"].(map[string]any); usage["requests"] != 1.0 || usage["input_tokens"] != float64(fixtureOwnTokens) {
-					t.Errorf("history usage = %v", usage)
+			}
+
+			// A page cannot reach further back than its setting by asking for it.
+			early := url.Values{"account_id": {id}, "from": {fixtureNow.Add(-60 * day).Format(time.RFC3339)}}
+			if usage := visitorAccounts(t, app, accountTestKeyA, url.Values{"from": early["from"]})[id]["usage"].(map[string]any); usage["input_tokens"] != float64(tc.tokens) {
+				t.Errorf("list usage from 60 days ago = %v, want %d tokens", usage, tc.tokens)
+			}
+			if tc.mode == "since_created" {
+				slow := url.Values{"to": {fixtureNow.Add(-time.Hour).Format(time.RFC3339)}}
+				if usage := visitorAccounts(t, app, accountTestKeyA, slow)[id]["usage"].(map[string]any); usage["requests"] != 0.0 {
+					t.Errorf("list usage up to an hour ago = %v, want none", usage)
 				}
-				if want := fixtureNow.Add(-quotaHistoryRange).Format(time.RFC3339); history["from"] != want {
-					t.Errorf("history starts at %v, want %s", history["from"], want)
-				}
-				windows := history["windows"].([]any)
-				if len(windows) != 2 {
-					t.Fatalf("history windows = %v", windows)
-				}
-				for _, window := range windows {
-					for _, period := range window.(map[string]any)["periods"].([]any) {
-						if usage := period.(map[string]any)["usage"].(map[string]any); usage["tokens"] != float64(fixtureOwnTokens) {
-							t.Errorf("period usage = %v", usage)
-						}
-					}
-				}
-				models := visitorJSON(t, app, routeUsageModels, accountTestKeyA, url.Values{"account_id": {id}})["models"].([]any)
-				if len(models) != 1 || models[0].(map[string]any)["model"] != "gpt-5.5" || models[0].(map[string]any)["requests"] != 1.0 {
-					t.Errorf("model usage = %v", models)
-				}
-				// Saving the key keeps the stored choice for an earlier version.
-				if err := app.store.SetLabel(billing.CallerScope(accountTestKeyA), "Alice "+strconv.Itoa(i)); err != nil {
-					t.Fatal(err)
-				}
-				app.Shutdown()
-				if database, err = sql.Open("sqlite3", path); err != nil {
-					t.Fatal(err)
-				}
-				defer database.Close()
-				var stored string
-				if err := database.QueryRow("SELECT visitor_history FROM api_keys WHERE label = ?", "Alice "+strconv.Itoa(i)).Scan(&stored); err != nil || stored != mode {
-					t.Errorf("stored choice = %q, %v; want %q", stored, err, mode)
-				}
-			})
+			}
+			var models []string
+			for _, model := range visitorJSON(t, app, routeUsageModels, accountTestKeyA, early)["models"].([]any) {
+				models = append(models, model.(map[string]any)["model"].(string))
+			}
+			if slices.Sort(models); !slices.Equal(models, tc.models) {
+				t.Errorf("models = %v, want %v", models, tc.models)
+			}
+		})
+	}
+}
+
+func TestSetKeyVisitorHistory(t *testing.T) {
+	app, _ := sharedAccountsApp(t, true)
+	own := billing.CallerScope(accountTestKeyA)
+	for sent, want := range map[string]string{"full": "full", "since_created": "since_created", "key_scoped": "key_scoped", " full ": "full", "": "since_created", "all": "since_created"} {
+		callOK(t, app, http.MethodPost, routeKeysVisitorHistory, nil, map[string]any{"scope": own, "visitor_history": sent}, http.StatusOK, nil)
+		for _, key := range app.store.KeyViews() {
+			if expected := map[bool]string{true: want, false: "key_scoped"}[key.Scope == own]; key.VisitorHistory != expected {
+				t.Errorf("after %q the key %s has %q, want %q", sent, key.Label, key.VisitorHistory, expected)
+			}
+		}
+		if profile := visitorJSON(t, app, routeProfile, accountTestKeyA, nil); profile["visitor_history"] != want {
+			t.Errorf("after %q the profile has %v", sent, profile["visitor_history"])
 		}
 	}
+	callOK(t, app, http.MethodPost, routeKeysVisitorHistory, nil, map[string]any{"scope": "sha256:unknown", "visitor_history": "full"}, http.StatusNotFound, nil)
+	callOK(t, app, http.MethodPost, routeKeysVisitorHistory, nil, map[string]any{"visitor_history": "full"}, http.StatusBadRequest, nil)
 }
 
 func TestVisitorQuotaOmitsAccountTotals(t *testing.T) {
 	app, _ := sharedAccountsApp(t, true)
 	id := contractAccountID(accountTestKeyA, fixtureSharedIndex)
-	check := func(source string, quota map[string]any) {
+	names := []string{"label", "remaining_percent", "reset_at", "window_seconds", "observed_at", "meter", "usage", "usage_query"}
+	check := func(source string, quota map[string]any, hidden, shown []string) {
 		t.Helper()
 		rows, _ := quota["quota"].([]any)
 		if len(rows) != 2 || quota["plan"] != "Plus" {
@@ -308,12 +399,12 @@ func TestVisitorQuotaOmitsAccountTotals(t *testing.T) {
 		}
 		for _, item := range rows {
 			row := item.(map[string]any)
-			for _, name := range []string{"estimate", "used", "limit", "currency", "limit_key"} {
+			for _, name := range hidden {
 				if _, exists := row[name]; exists {
 					t.Errorf("%s quota row has %s: %v", source, name, row)
 				}
 			}
-			for _, name := range []string{"label", "remaining_percent", "reset_at", "window_seconds", "observed_at", "meter", "usage", "usage_query"} {
+			for _, name := range shown {
 				if _, exists := row[name]; !exists {
 					t.Errorf("%s quota row lacks %s: %v", source, name, row)
 				}
@@ -324,16 +415,23 @@ func TestVisitorQuotaOmitsAccountTotals(t *testing.T) {
 			}
 		}
 	}
-	account := visitorAccounts(t, app, accountTestKeyA, nil)[id]
-	if account == nil {
-		t.Fatal("shared account is missing")
+	for _, mode := range []string{billing.VisitorHistoryKeyScoped, billing.VisitorHistoryFull} {
+		setVisitorHistory(t, app, mode)
+		hidden, shown := []string{"used", "limit", "currency", "limit_key"}, append(slices.Clone(names), "estimate")
+		if mode == billing.VisitorHistoryKeyScoped {
+			hidden, shown = append(hidden, "estimate"), names
+		}
+		account := visitorAccounts(t, app, accountTestKeyA, nil)[id]
+		if account == nil {
+			t.Fatal("shared account is missing")
+		}
+		check(mode+" listed", account["quota"].(map[string]any), hidden, shown)
+		refreshed := visitorJSON(t, app, routeAuthQuota, accountTestKeyA, url.Values{"account_id": {id}})
+		if refreshed["credit_balance"] != "12.5" || refreshed["rate_limit_reset_credits_available_count"] != 1.0 {
+			t.Errorf("%s refreshed quota = %v", mode, refreshed)
+		}
+		check(mode+" refreshed", refreshed, hidden, shown)
 	}
-	check("listed", account["quota"].(map[string]any))
-	refreshed := visitorJSON(t, app, routeAuthQuota, accountTestKeyA, url.Values{"account_id": {id}})
-	if refreshed["credit_balance"] != "12.5" || refreshed["rate_limit_reset_credits_available_count"] != 1.0 {
-		t.Errorf("refreshed quota = %v", refreshed)
-	}
-	check("refreshed", refreshed)
 }
 
 func TestVisitorAccountIDIsPerKey(t *testing.T) {

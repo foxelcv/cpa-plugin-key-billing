@@ -16,7 +16,13 @@ function openVisitorRequest(entry) {
 }
 
 function visitorPanelView() {
-  return { ...visitorPanelQueries, filter: { account_id: visitorPanel.account }, range: { mode: VISITOR_USAGE_MODE } };
+  return {
+    ...visitorPanelQueries,
+    filter: { account_id: visitorPanel.account },
+    range: { mode: VISITOR_USAGE_MODE },
+    // Charts always count this key alone, which needs saying beside figures for the whole account.
+    note: visitorOwnUsage() ? null : m("visitor.this_key")
+  };
 }
 
 function openVisitorAccount(account) {
@@ -87,18 +93,12 @@ function renderVisitorAccountPanel(opening = false) {
   if (visitorPanel.kind !== "account" || !(opening || $("visitor-panel").open)) return;
   const file = visitorPanelFile();
   if (!file) return closeVisitorPanel();
-  const { history } = visitorPanel;
   const view = visitorPanelView();
   const errors = [...new Set([visitorPanel.error, view.analysis.error, view.activity.error].map(String).filter(Boolean))].join("\n");
   const account = visitorAccounts().find((item) => item.file === file);
-  const quotas = account.windows;
-  const names = [
-    ...new Set([...quotas.map((window) => String(window.name)), ...(history?.windows || []).map((window) => String(quotaLabel(window)))])
-  ];
-  if (!names.includes(visitorPanel.window)) visitorPanel.window = names[0] || "";
   const others = visitorAccounts().filter(({ state }) => state !== "disabled");
   const filter = credentialForAccount(file);
-  const observed = quotas.find((window) => String(window.name) === visitorPanel.window)?.row.observed_at || file.quota?.fetched_at;
+  const observed = account.windows.map(({ row }) => row.observed_at).filter(Boolean).sort().at(-1) || file.quota?.fetched_at;
   const loading = accountUIState.authQuotaLoading.has(file.account_id);
   fillVisitorPanel({
     icon: authProviderIcon(file.category),
@@ -107,7 +107,8 @@ function renderVisitorAccountPanel(opening = false) {
     pills: others.length > 1 && others.map(({ file: other }) => renderVisitorPanelPill(other, file)),
     body: [
       errors && notice(errors, "error", el("button", { type: "button", onclick: () => guard(loadVisitorPanel) }, m("ui.retry"))),
-      el("div", { class: "visitor-sheet-columns" }, renderVisitorPanelQuota(account, names), renderVisitorPanelPlan(account)),
+      renderVisitorPanelQuota(account),
+      renderVisitorPanelPlan(account),
       renderVisitorPanelUsage(),
       renderVisitorPanelTrend(view),
       renderVisitorActivity(view),
@@ -160,70 +161,31 @@ function renderVisitorPanelPill(file, current) {
   );
 }
 
-function renderVisitorPanelQuota(account, names) {
+function renderVisitorPanelQuota(account) {
   const { file, windows } = account;
-  const window = windows.find((item) => String(item.name) === visitorPanel.window);
   const error = accountUIState.authQuotaErrors.get(file.account_id);
-  const row = window?.row;
-  const facts = window
-    ? [
-        [m("ui.quota_used"), window.percent == null ? "—" : (100 - window.percent).toFixed(0) + "%"],
-        [m("visitor.reset_time"), ...quotaResetFact(window)],
-        row.usage && [m("visitor.this_key_period"), quotaMoney(row.usage), tokens(row.usage.tokens) + " Token"]
-      ].filter(Boolean)
-    : [];
   return visitorCard(m("ui.quota"), {
-    extra:
-      names.length > 1 &&
-      (names.length > 3
-        ? el(
-            "ui-select",
-            { "aria-label": m("ui.quota_windows"), onchange: (event) => selectVisitorWindow(event.target.value) },
-            names.map((name) => el("option", { value: name, text: name, selected: name === visitorPanel.window }))
-          )
-        : segmentedControl(
-            m("ui.quota_windows"),
-            names.map((name) => ({ value: name, label: name })),
-            visitorPanel.window,
-            selectVisitorWindow
-          )),
+    extra: [visitorQuotaLegend(windows), visitorEstimateSwitch([account])],
+    bodyClass: windows.length > 1 ? "pair" : "",
     body: [
       error && el("div", { class: "credential-error", text: error }),
-      window
-        ? el(
-            "div",
-            { class: "visitor-cell visitor-quota-main" },
-            el("div", { class: "visitor-quota-title" }, el("h2", {}, window.name), quotaForecastTag(window)),
-            el("div", { class: "visitor-figure" }, el("strong", {}, quotaPercent(window.percent)), el("span", { text: m("visitor.left") })),
-            visitorMeter(window, { large: true }),
-            el(
-              "dl",
-              { class: "visitor-quota-facts" },
-              facts.map(([label, value, caption]) =>
-                el("div", {}, el("dt", {}, label), el("dd", {}, value, caption && el("span", {}, caption)))
-              )
-            )
-          )
-        : el("div", { class: "visitor-cell visitor-none" }, visitorAccountStatus(account))
+      ...(windows.length
+        ? windows.map((window) => visitorWindow(window, { large: true }))
+        : [el("div", { class: "visitor-cell visitor-none" }, visitorAccountStatus(account))])
     ].filter(Boolean)
   });
 }
 
-function selectVisitorWindow(name) {
-  visitorPanel.window = name;
-  renderVisitorAccountPanel();
-}
-
 function renderVisitorPanelPlan({ file, state }) {
   const resets = authQuotaResets(file.quota).count;
-  const tag = VISITOR_ACCOUNT_TAGS[state]?.() || visitorTag("ok", m("visitor.usable"));
   return visitorCard(m("visitor.plan"), {
-    extra: tag,
-    bodyClass: "stretch",
+    extra: VISITOR_ACCOUNT_TAGS[state]?.() || visitorTag("ok", m("visitor.usable")),
+    bodyClass: "visitor-quad",
     body: [
-      visitorCell(PROVIDER_LABELS[file.category] || file.category, file.quota?.plan || "—", { className: "strong" }),
-      visitorFacts([[m("ui.in_flight_requests"), int(file.in_flight)], resets != null && [m("ui.manual_resets"), int(resets)]])
-    ]
+      visitorCell(PROVIDER_LABELS[file.category] || file.category, file.quota?.plan || "—"),
+      visitorCell(m("ui.in_flight_requests"), int(file.in_flight)),
+      resets != null && visitorCell(m("ui.manual_resets"), int(resets))
+    ].filter(Boolean)
   });
 }
 
@@ -245,7 +207,7 @@ function renderVisitorPanelUsage() {
   const pending = visitorPanel.error ? "—" : "…";
   const label = (metric, period) => m("ui.join", { v0: metric, v1: DISPLAY_SEPARATOR, v2: period });
   return visitorCard(m("visitor.usage"), {
-    extra: visitorNote(m("visitor.this_key_30_days")),
+    extra: visitorNote(accountUsageLabel()),
     bodyClass: "visitor-triple",
     body: [
       visitorCell(label(m("ui.cost"), hours), today ? visitorMoney(today.cost, today.chargedIn) : pending),
@@ -263,22 +225,26 @@ function renderVisitorPanelUsage() {
 function renderVisitorPanelTrend(view) {
   const { value, error } = view.analysis;
   if (value) return renderVisitorTrend(view, { detailed: true });
-  return visitorCard(m("ui.value_trend", { v0: VISITOR_METRICS[visitorMetric()].label }), {
+  return visitorCard([m("ui.value_trend", { v0: VISITOR_METRICS[visitorMetric()].label }), view.note && visitorNote(view.note)], {
     body: el("div", { class: "visitor-cell visitor-none" }, error ? m("ui.failed_to_load_data") : m("ui.loading"))
   });
 }
 
 function renderVisitorPanelPeriods() {
-  const { history } = visitorPanel;
-  const window = history?.windows.find((item) => String(quotaLabel(item)) === visitorPanel.window);
-  if (!window?.periods.length) return null;
+  const windows = new Map(
+    (visitorPanel.history?.windows || []).filter(({ periods }) => periods.length).map((item) => [String(quotaLabel(item)), item])
+  );
+  if (!windows.size) return null;
+  const names = [...windows.keys()];
+  const name = windows.has(visitorPanel.window) ? visitorPanel.window : names[0];
+  const window = windows.get(name);
   const periods = [...window.periods].reverse();
   const range = (period) => quotaPeriodRange(new Date(period.start), new Date(period.end || period.reset_at));
   const used = (period) => Math.min(100, period.used_percent);
-  const ownUsage = (value) => m("visitor.this_key_value", { v0: value });
+  const counted = (value) => m(visitorOwnUsage() ? "visitor.this_key_value" : "visitor.account_value", { v0: value });
   const title = m("visitor.past_periods");
-  return visitorCard([title, visitorNote(window.name || visitorPanel.window)], {
-    extra: visitorNote(m("visitor.quota_used_share")),
+  return visitorCard([title, visitorNote(m("visitor.quota_used_share"))], {
+    extra: names.length > 1 ? renderVisitorPeriodSwitch(names, name) : visitorNote(name),
     body: [
       visitorBars(
         periods.map((period) => ({
@@ -293,7 +259,7 @@ function renderVisitorPanelPeriods() {
           maximum: 100,
           height: 170,
           selected: periods.findIndex((period) => !period.end),
-          detail: (point) => ownUsage(quotaMoney(point.usage) + DISPLAY_SEPARATOR + tokens(point.usage.tokens) + " Token")
+          detail: (point) => counted(quotaMoney(point.usage) + DISPLAY_SEPARATOR + tokens(point.usage.tokens) + " Token")
         }
       ),
       el(
@@ -304,7 +270,7 @@ function renderVisitorPanelPeriods() {
           "div",
           { class: "visitor-table-scroll" },
           visitorTable(
-            [m("visitor.period"), m("ui.quota_used"), ownUsage(m("ui.tokens")), ownUsage(m("ui.cost")), m("ui.status")],
+            [m("visitor.period"), m("ui.quota_used"), counted(m("ui.tokens")), counted(m("ui.cost")), m("ui.status")],
             window.periods.map((period) => {
               const [tone, reason] = QUOTA_PERIOD_ENDS[period.end_reason] || ["ok", "ui.quota_period_running"];
               return [
@@ -322,6 +288,21 @@ function renderVisitorPanelPeriods() {
   });
 }
 
+function renderVisitorPeriodSwitch(names, selected) {
+  if (names.length <= 3)
+    return segmentedControl(m("ui.quota_windows"), names.map((name) => ({ value: name, label: name })), selected, selectVisitorWindow);
+  return el(
+    "ui-select",
+    { "aria-label": m("ui.quota_windows"), onchange: (event) => selectVisitorWindow(event.target.value) },
+    names.map((name) => el("option", { value: name, text: name, selected: name === selected }))
+  );
+}
+
+function selectVisitorWindow(name) {
+  visitorPanel.window = name;
+  renderVisitorAccountPanel();
+}
+
 function renderVisitorPanelModels(file) {
   const { history } = visitorPanel;
   if (!(history?.usage.requests > 0)) return null;
@@ -329,7 +310,7 @@ function renderVisitorPanelModels(file) {
   if (!state.models && !state.error) state.task.then(() => { if (visitorPanel.history === history) renderVisitorAccountPanel(); });
   const models = [...(state.models || [])].sort((a, b) => b.cost_usd - a.cost_usd);
   return visitorCard(m("visitor.model_usage"), {
-    extra: visitorNote(m("visitor.this_key_30_days")),
+    extra: visitorNote(accountUsageLabel()),
     bodyClass: "flush",
     body: state.models
       ? el(

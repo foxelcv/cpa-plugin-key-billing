@@ -8,17 +8,30 @@ const VISITOR_CARD_WINDOWS = 4;
 let visitorAccountCategory = "";
 let visitorAccountTerm = "";
 
+function sumWindowUsage(usages) {
+  const sum = (field) => usages.reduce((total, usage) => total + usage[field], 0);
+  return { cost_usd: sum("cost_usd"), tokens: sum("tokens"), charged_in: commonChargedIn(usages) };
+}
+
 // Any reachable account can serve the key, so a pool is their mean, spent ones included, rather than its weakest account.
 function visitorPool(name, windows) {
   const resets = windows.map((window) => window.resetAt).filter(Number.isFinite);
+  const usages = windows.flatMap(({ usage }) => usage || []);
+  const estimates = windows.flatMap(({ estimate }) => estimate || []);
   return {
     name,
+    counted: true,
+    usage: usages.length ? sumWindowUsage(usages) : null,
+    estimate: estimates.length
+      ? { used: sumWindowUsage(estimates.map(({ used }) => used)), full: sumWindowUsage(estimates.map(({ full }) => full)) }
+      : null,
+    estimated: estimates.length,
     percent: windows.reduce((sum, window) => sum + window.percent, 0) / windows.length,
     resetAt: resets.length ? Math.min(...resets) : NaN,
     seconds: windows[0].seconds,
     pooled: windows.length,
-    scope: m("visitor.account_average", { count: windows.length }),
-    averaged: true
+    scope: m("visitor.account_count", { count: windows.length }),
+    averaged: windows.length > 1
   };
 }
 
@@ -46,10 +59,9 @@ function visitorQuotas(subscription) {
   const windows = subscriptionQuotaWindows(subscription).sort(tightest);
   const general = visitorGeneralPools(accounts);
   if (windows.length) return [...windows, ...general];
-  // A lone account is worth naming and keeps its pace; an average of several has none.
+  // A lone account is worth naming.
   const only = accounts.length === 1 && { scope: visitorAccountMeta(accounts[0].file) };
-  return (general.length ? general : visitorNamedPools(accounts)).map((pool) => ({ ...pool, ...only, averaged: pool.pooled > 1 }))
-    .sort(tightest);
+  return (general.length ? general : visitorNamedPools(accounts)).map((pool) => ({ ...pool, ...only })).sort(tightest);
 }
 
 // The header keeps the key's state in view on every page.
@@ -73,85 +85,37 @@ function renderVisitorQuota() {
   if (visitorPending(target, data.value?.subscription.unlimited && !accounts.error ? [data, accounts] : [data], [330])) return;
   const { subscription, concurrency } = data.value;
   const unbound = subscription.unlimited === true;
-  const [main, ...rest] = visitorQuotas(subscription);
+  const windows = visitorQuotas(subscription);
+  // The plan's own windows lead and the account pools follow; pools lead when there is no plan.
+  const groups = [windows.filter(({ counted }) => !counted), windows.filter(({ counted }) => counted)].filter((group) => group.length);
   target.replaceChildren(
     visitorCard(m("ui.quota"), {
       extra: [
         unbound && concurrency.limit > 0 && visitorNote([m("visitor.concurrency"), " ", ...visitorConcurrency(concurrency)]),
-        main &&
-          el(
-            "div",
-            { class: "visitor-legend", "aria-hidden": "true" },
-            el("span", {}, el("i", { class: "fill" }), m("visitor.quota_left")),
-            [main, ...rest].some((window) => !window.averaged) && el("span", {}, el("i", { class: "notch" }), m("visitor.time_left"))
-          )
+        visitorQuotaLegend(windows),
+        visitorEstimateSwitch(visitorAccounts())
       ],
-      bodyClass: "visitor-quota-cells" + (rest.length === 1 ? " pair" : ""),
-      body: !main
-        ? unbound
+      body: groups.length
+        ? groups.map((group, index) =>
+            el(
+              "div",
+              { class: "visitor-quota-group" },
+              group.map((window) => visitorWindow(window, { large: index === 0 && group.length < 3 }))
+            )
+          )
+        : unbound
           ? el(
               "div",
               { class: "visitor-cell visitor-none" },
               accounts.value === null ? m("ui.failed_to_load_data") : m("visitor.no_account_quota")
             )
           : visitorCell(m("ui.quota"), "—")
-        : [
-            renderMainQuota(main, subscription),
-            rest.length === 1
-              ? renderMainQuota(rest[0], subscription)
-              : rest.length > 0 && el("div", { class: "visitor-quota-side" + (rest.length > 3 ? " dense" : "") }, rest.map(renderSideQuota))
-          ]
     }),
     ...(unbound ? [] : [renderVisitorPlan(subscription, concurrency)])
   );
 }
 
 function visitorConcurrency({ current, limit }) { return [int(current), el("small", {}, DISPLAY_SLASH, limit > 0 ? int(limit) : "∞")]; }
-
-function renderMainQuota(window, subscription) {
-  const facts = [
-    ...(window.limits || []).map((limit) => [
-      VISITOR_LEFT_LABELS[limit.metric],
-      limit.remaining,
-      m("visitor.of_value", { v0: limit.limit })
-    ]),
-    window.pooled && [m("visitor.scope"), window.scope],
-    [window.pooled ? m("visitor.next_reset") : m("visitor.reset_time"), ...quotaResetFact(window)]
-  ].filter(Boolean);
-  return el(
-    "div",
-    { class: "visitor-cell visitor-quota-main" },
-    el("div", { class: "visitor-quota-title" }, el("h2", {}, window.name), !subscription.expired && quotaForecastTag(window)),
-    el("div", { class: "visitor-figure" }, el("strong", {}, quotaPercent(window.percent)), el("span", { text: m("visitor.left") })),
-    visitorMeter(window, { large: true }),
-    el(
-      "dl",
-      { class: "visitor-quota-facts" },
-      facts.map(([label, value, caption]) => el("div", {}, el("dt", {}, label), el("dd", {}, value, caption && el("span", {}, caption))))
-    )
-  );
-}
-
-function renderSideQuota(window) {
-  const limits = window.limits || [];
-  const amount = (limit) => limit.remaining + DISPLAY_SLASH + limit.limit;
-  const single = limits.length === 1 ? amount(limits[0]) : window.scope || "";
-  return visitorQuotaCell(window, {
-    foot: [el("span", {}, single), el("span", {}, quotaResetText(window))],
-    limits: limits.length > 1 && limits.map((limit) => [limit.label, amount(limit)])
-  });
-}
-
-function visitorQuotaCell(window, { foot, limits, name = window.name, tag = "div" } = {}) {
-  return el(
-    tag,
-    { class: "visitor-cell visitor-quota-cell" },
-    el("span", { class: "visitor-quota-head" }, el("span", { class: "visitor-label" }, name), el("b", {}, quotaPercent(window.percent))),
-    visitorMeter(window),
-    limits && el("span", { class: "visitor-quota-limits" }, limits.map(([label, value]) => el("span", {}, el("span", {}, label), value))),
-    el("span", { class: "visitor-quota-foot" }, foot)
-  );
-}
 
 function renderVisitorPlan(subscription, concurrency) {
   const tag = subscription.expired ? visitorTag("bad", m("ui.plan_expired")) : visitorTag("ok", m("visitor.plan_active"));
@@ -366,7 +330,7 @@ function visitorAccountUsage(file) {
     "span",
     { class: "visitor-account-usage" },
     el("b", {}, visitorMoney(file.usage.cost_usd, file.usage.charged_in)),
-    el("span", {}, m("visitor.this_key_30_days"))
+    el("span", {}, accountUsageLabel())
   );
 }
 
@@ -397,9 +361,7 @@ function renderVisitorAccountCard(account) {
       "span",
       { class: "visitor-body" + (windows.length > 1 ? " pair" : "") },
       windows.length
-        ? windows.slice(0, VISITOR_CARD_WINDOWS).map((window) =>
-            visitorQuotaCell(window, { tag: "span", foot: [el("span", {}, quotaResetText(window)), quotaForecastTag(window)] })
-          )
+        ? windows.slice(0, VISITOR_CARD_WINDOWS).map((window) => visitorWindow(window, { tag: "span" }))
         : el("span", { class: "visitor-cell visitor-account-status" }, visitorAccountStatus(account))
     )
   ]);
@@ -413,15 +375,7 @@ function renderVisitorAccountTile(account) {
       "span",
       { class: "visitor-body" },
       windows.length
-        ? windows.slice(0, 2).map((window) =>
-            el(
-              "span",
-              { class: "visitor-tile-window" },
-              el("span", {}, window.name),
-              visitorMeter(window),
-              el("b", {}, window.percent == null ? "—" : window.percent.toFixed(0) + "%")
-            )
-          )
+        ? windows.slice(0, 2).map((window) => visitorWindow(window, { tag: "span", className: "plain" }))
         : el("span", { class: "visitor-note" }, visitorAccountStatus(account))
     )
   ]);
@@ -431,7 +385,7 @@ function renderVisitorAccountTableHead() {
   return el(
     "div",
     { class: "visitor-account-row head", "aria-hidden": "true" },
-    [m("visitor.account"), m("visitor.short_window"), m("visitor.long_window"), m("visitor.this_key_30_days"), ""].map((label) =>
+    [m("visitor.account"), m("visitor.short_window"), m("visitor.long_window"), accountUsageLabel(), ""].map((label) =>
       el("span", {}, label)
     )
   );
@@ -444,18 +398,7 @@ function renderVisitorAccountRow(account) {
   const short = ordered.find((window) => window.seconds < 86400);
   const cell = (window) =>
     window
-      ? el(
-          "span",
-          { class: "visitor-row-window" },
-          el(
-            "span",
-            { class: "visitor-quota-head" },
-            el("span", { class: "visitor-label" }, window.name),
-            el("b", {}, quotaPercent(window.percent))
-          ),
-          visitorMeter(window),
-          el("span", { class: "visitor-caption" }, quotaResetText(window))
-        )
+      ? visitorWindow(window, { tag: "span", className: "plain" })
       : el("span", { class: "visitor-note" }, windows.length ? "—" : visitorAccountStatus(account));
   return visitorAccountButton(account, "visitor-account-row", [
     el(

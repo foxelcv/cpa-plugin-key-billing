@@ -411,7 +411,7 @@ func TestVisitorQuotaUsageStopsAfter30Days(t *testing.T) {
 		if err := app.attachQuotaUsage(tc.scope, map[quotaCredential]*authFileQuota{credential: &quota}); err != nil {
 			t.Fatal(err)
 		}
-		history, err := app.readAuthFileHistory(credential, tc.scope)
+		history, err := app.readAuthFileHistory(credential, tc.scope, now.Add(-quotaHistoryRange))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -462,7 +462,7 @@ func TestQuotaHistoryListsPeriodsThatBeganBeforeTheRangeWhole(t *testing.T) {
 			Model: event.model, RequestedAt: hour(event.at), ResponseHeaders: event.headers,
 			Detail: UsageDetail{InputTokens: event.tokens, TotalTokens: event.tokens}})
 	}
-	history, err := app.readAuthFileHistory(quotaCredential{"codex-1", "codex"}, "")
+	history, err := app.readAuthFileHistory(quotaCredential{"codex-1", "codex"}, "", now.Add(-quotaHistoryRange))
 	if err != nil {
 		t.Fatal(err)
 	}

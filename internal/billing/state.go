@@ -1,6 +1,7 @@
 package billing
 
 import (
+	"strings"
 	"time"
 )
 
@@ -32,9 +33,22 @@ type LongContextPrice struct {
 	CacheWritePer1M      *float64 `json:"cache_write_per_1m,omitempty"`
 }
 
-// VisitorHistorySinceCreated fills KeyState.VisitorHistory for new keys. The setting no longer has any
-// effect, but the database keeps it so that an earlier version can still be restored.
-const VisitorHistorySinceCreated = "since_created"
+// Visitor history modes control what the API-key usage page shows for auth-file
+// usage and quota windows. Empty means VisitorHistorySinceCreated.
+const (
+	VisitorHistoryFull         = "full"
+	VisitorHistorySinceCreated = "since_created"
+	VisitorHistoryKeyScoped    = "key_scoped"
+)
+
+func NormalizeVisitorHistory(mode string) string {
+	switch strings.TrimSpace(mode) {
+	case VisitorHistoryFull, VisitorHistorySinceCreated, VisitorHistoryKeyScoped:
+		return strings.TrimSpace(mode)
+	default:
+		return VisitorHistorySinceCreated
+	}
+}
 
 // KeyState is identified by caller scope; plaintext keys are never stored.
 type KeyState struct {
