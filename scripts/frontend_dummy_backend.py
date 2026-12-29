@@ -950,12 +950,12 @@ AUTH_FILE_HISTORY = {
 }
 
 
-def auth_file_history(query, scope=""):
+def auth_file_history(query, scope="", since=None):
     auth_index = query.get("auth_index", [""])[0]
     auth_file = next((item for item in AUTH_FILES if item["auth_index"] == auth_index), None)
     if auth_file is None:
         return None
-    since = NOW - timedelta(days=30)
+    since = since or NOW - timedelta(days=30)
     rows = [entry for entry in filter_event_time(REQUEST_EVENTS, {"from": [iso(since)], "to": [iso(NOW)]})
             if entry["auth_index"] == auth_index and (not scope or entry["scope"] == scope)]
     windows = []
@@ -1041,6 +1041,8 @@ def make_key(index):
         "concurrency_limit": profile["concurrency_limit"],
         "current_concurrency": profile["current_concurrency"],
         "route_bindings": profile["route_bindings"],
+        "created_at": iso(NOW - timedelta(days=(90, 45, 12)[index % 3])),
+        "visitor_history": "since_created",
     }
     cycles = {}
     for position, window in enumerate(plan["windows"] if plan and index != 4 else []):
@@ -1661,36 +1663,64 @@ def visitor_event(scope, entry):
     return event
 
 
-def visitor_model_rows(scope, auth_index, query):
-    """One key's requests to an account in a window; prefixes narrow them to a quota's models."""
+def visitor_usage_policy(index):
+    """Whose requests count towards an account on a key's page, "" for every key's, and since when."""
+    key, since = LIVE_KEYS[index], NOW - timedelta(days=30)
+    if key["visitor_history"] == "key_scoped":
+        return key["scope"], since
+    if key["visitor_history"] == "since_created":
+        since = max(since, datetime.fromisoformat(key["created_at"].replace("Z", "+00:00")))
+    return "", since
+
+
+def visitor_account_query(query, since):
+    """Raises a request's start to what the key's setting shows."""
+    return {**query, "from": [max(query.get("from", [""])[0], iso(since))]}
+
+
+def visitor_model_rows(owner, auth_index, query):
+    """The requests to an account in a window, of one key or of all; prefixes narrow them to a quota's models."""
     def counted(entry):
         model = entry["upstream_model"]
         return ((not query.get("include") or model.startswith(tuple(query["include"])))
                 and not model.startswith(tuple(query.get("exclude", []))))
     window = {name: [query[name]] for name in ("from", "to") if query.get(name)}
     return [entry for entry in filter_event_time(REQUEST_EVENTS, window)
-            if entry["scope"] == scope and entry["auth_index"] == auth_index and counted(entry)]
+            if (not owner or entry["scope"] == owner) and entry["auth_index"] == auth_index and counted(entry)]
 
 
-def visitor_window_usage(scope, auth_index, usage_query):
-    query = pick(usage_query, ("from", "to", "include", "exclude"))
-    rows = visitor_model_rows(scope, auth_index, query)
-    total = credential_usage(rows)
-    return {"usage": {"tokens": total["input_tokens"] + total["output_tokens"], "cost_usd": total["cost_usd"], "charged_in": total["charged_in"]},
-            "usage_query": {**query, "account_id": visitor_account_id(scope, auth_index), "quota": True}}
+def visitor_window_usage(index, auth_index, window):
+    if "usage_query" not in window:
+        return {}
+    owner, _ = visitor_usage_policy(index)
+    query = pick(window["usage_query"], ("from", "to", "include", "exclude"))
+    usage = window["usage"]
+    if owner:
+        total = credential_usage(visitor_model_rows(owner, auth_index, query))
+        usage = {"tokens": total["input_tokens"] + total["output_tokens"], "cost_usd": total["cost_usd"], "charged_in": total["charged_in"]}
+    return {"usage": usage, "usage_query": {**query, "account_id": visitor_account_id(LIVE_KEYS[index]["scope"], auth_index), "quota": True}}
 
 
-def visitor_quota(scope, auth_index, quota):
-    rows = [{**pick(row, VISITOR_QUOTA_ROW_FIELDS),
-             **(visitor_window_usage(scope, auth_index, row["usage_query"]) if "usage_query" in row else {})} for row in quota["quota"]]
+def visitor_estimate(index, row):
+    """Projects the whole account's usage to a full window, for the settings that count it."""
+    used, usage = 100 - (row.get("remaining_percent") or 0), row.get("usage")
+    if visitor_usage_policy(index)[0] or row.get("remaining_percent") is None or used <= 0 or not usage or usage["tokens"] <= 0:
+        return {}
+    full = {**usage, "tokens": round(usage["tokens"] * 100 / used), "cost_usd": usage["cost_usd"] * 100 / used}
+    return {"estimate": {"used_percent": used, "used": usage, "full": full}}
+
+
+def visitor_quota(index, auth_index, quota):
+    rows = [{**pick(row, VISITOR_QUOTA_ROW_FIELDS), **visitor_window_usage(index, auth_index, row), **visitor_estimate(index, row)}
+            for row in quota["quota"]]
     return {**pick(quota, VISITOR_QUOTA_FIELDS), "quota": rows}
 
 
 def visitor_auth_file_views(index, query):
-    scope = LIVE_KEYS[index]["scope"]
-    return [{"account_id": visitor_account_id(scope, view["auth_index"]), **pick(view, VISITOR_FILE_FIELDS),
-             **({"quota": visitor_quota(scope, view["auth_index"], view["quota"])} if "quota" in view else {})}
-            for view in auth_file_views(account_auth_files(index), query, scope)]
+    scope, (owner, since) = LIVE_KEYS[index]["scope"], visitor_usage_policy(index)
+    return [{"account_id": visitor_account_id(scope, view["auth_index"]), **pick(view, VISITOR_FILE_FIELDS), "in_flight": 0 if view["disabled"] else 1,
+             **({"quota": visitor_quota(index, view["auth_index"], view["quota"])} if "quota" in view else {})}
+            for view in auth_file_views(account_auth_files(index), visitor_account_query(query, since), owner)]
 
 
 def visitor_account(index, query):
@@ -1715,15 +1745,15 @@ def visitor_enabled_account(index, query):
 
 def visitor_auth_file_quota(index, query):
     auth_index = visitor_enabled_account(index, query)["auth_index"]
-    return visitor_quota(LIVE_KEYS[index]["scope"], auth_index, auth_file_quota({"auth_index": [auth_index]}))
+    return visitor_quota(index, auth_index, auth_file_quota({"auth_index": [auth_index]}))
 
 
 def visitor_auth_file_history(index, query):
-    auth_index, scope = visitor_account(index, query)["auth_index"], LIVE_KEYS[index]["scope"]
-    history = auth_file_history({"auth_index": [auth_index]}, scope)
+    auth_index, (owner, since) = visitor_account(index, query)["auth_index"], visitor_usage_policy(index)
+    history = auth_file_history({"auth_index": [auth_index]}, owner, since)
     windows = [{**pick(window, ("label", "label_message", "group_label", "group_message", "label_prefix")),
-                "periods": [{**pick(period, VISITOR_PERIOD_FIELDS), **visitor_window_usage(scope, auth_index, period["usage_query"])}
-                            for period in window["periods"]]} for window in history["windows"]]
+                "periods": [{**pick(period, VISITOR_PERIOD_FIELDS), **visitor_window_usage(index, auth_index, period)}
+                            for period in window["periods"] if period.get("end", iso(NOW)) > iso(since)]} for window in history["windows"]]
     return {**pick(history, ("from", "to", "usage")), "windows": windows}
 
 
@@ -1731,8 +1761,10 @@ def visitor_usage_models(index, query):
     scope = LIVE_KEYS[index]["scope"]
     if "account_id" not in query:
         return usage_models(query, scope)
+    owner, since = visitor_usage_policy(index)
+    query = visitor_account_query(query, since)
     window = {**{name: query[name][0] for name in ("from", "to") if name in query}, **pick(query, ("include", "exclude"))}
-    return {"models": model_usage(visitor_model_rows(scope, visitor_account(index, query)["auth_index"], window))}
+    return {"models": model_usage(visitor_model_rows(owner, visitor_account(index, query)["auth_index"], window))}
 
 
 def preview_key(value):
@@ -2515,7 +2547,8 @@ class Handler(BaseHTTPRequestHandler):
             if parsed.path.endswith("/profile"):
                 key = LIVE_KEYS[index]
                 self.send_json(200, {"tracked": True, "identity": {"preview": key["preview"], "label": key["label"]},
-                                     "can_reset_auth_quota": self.allow_api_key_quota_reset, "can_use_unpriced_models": False})
+                                     "can_reset_auth_quota": self.allow_api_key_quota_reset, "can_use_unpriced_models": False,
+                                     **pick(key, ("visitor_history", "created_at")), "show_auth_estimates": key["visitor_history"] != "key_scoped"})
             elif parsed.path.endswith("/subscription"):
                 key = LIVE_KEYS[index]
                 refresh_key_quota(key)
@@ -2759,6 +2792,14 @@ class Handler(BaseHTTPRequestHandler):
                     key["concurrency_limit"] = body.get("concurrency_limit", 0)
                     break
             self.send_json(200, {"ok": True})
+        elif route == ("POST", f"{API_BASE}/keys/visitor-history"):
+            body = json.loads(request_body or b"{}")
+            for key in KEYS:
+                if key["scope"] == body.get("scope"):
+                    known = body.get("visitor_history") in ("full", "since_created", "key_scoped")
+                    key["visitor_history"] = body["visitor_history"] if known else "since_created"
+                    break
+            self.send_json(200, {})
         elif route == ("DELETE", "/v0/management/api-keys"):
             REMOVED_API_KEYS.add(parse_qs(parsed.query).get("value", [""])[0])
             self.send_json(200, {"status": "ok"})

@@ -55,7 +55,7 @@ function page(role = "account", answers = {}) {
   const context = vm.createContext({
     window, document, URL, URLSearchParams, console, crypto, location: { search: "", hash: "" }, history: { replaceState() {} },
     NodeFilter: {}, HTMLElement: class {}, CustomEvent: class {}, MutationObserver: class { observe() {} }, ResizeObserver: class { observe() {} },
-    matchMedia: window.matchMedia, setTimeout, clearTimeout, BILLING_MESSAGES: catalogs,
+    matchMedia: window.matchMedia, setTimeout, clearTimeout, structuredClone, BILLING_MESSAGES: catalogs,
     localStorage: { getItem: () => null, setItem() {} }, sessionStorage: { getItem: () => null, setItem() {} },
     record(base, method, path) {
       calls.push(base + " " + method + " " + path);
@@ -259,24 +259,24 @@ test("without a plan the overview is the account quota alone", () => {
 });
 
 test("a single usable account is named, several are counted", () => {
-  const scope = (options) => text(overview(options)).match(/Scope (.*?) Next reset/)?.[1];
+  const scope = (options) => text(overview(options)).match(/Account weekly quota (.*?) (?:Next r|R)esets in/)?.[1];
   assert.equal(scope(), "Codex Pro");
   assert.equal(scope({ files: [visitorAccount({}, { plan: "" })] }), "Codex");
   const second = visitorAccount({ account_id: OTHER_ID });
-  assert.equal(scope({ files: [visitorAccount(), second] }), "Average of 2 accounts");
+  assert.equal(scope({ files: [visitorAccount(), second] }), "2 accounts");
   assert.equal(scope({ files: [visitorAccount(), { ...second, disabled: true }] }), "Codex Pro");
   assert.equal(scope({ files: [visitorAccount(), { ...second, unavailable: true }] }), "Codex Pro");
   assert.equal(scope({ files: [visitorAccount(), { ...second, quota: undefined }] }), "1 account", "the average covers one of two accounts");
 });
 
-test("without a plan a lone account keeps its pace and an average has none", () => {
-  const pace = (options) => {
+test("without a plan a lone account shows the time left of its window and an average does not", () => {
+  const time = (options) => {
     const [card] = overview(options);
     return { legend: withClass(card, "notch").length, marks: withClass(card, "visitor-meter").flatMap((meter) => find(meter, ({ tag }) => tag === "b")).length };
   };
-  assert.deepEqual(pace(), { legend: 1, marks: 1 });
-  assert.match(text(overview()), /Runs out in/);
-  assert.deepEqual(pace({ files: [visitorAccount(), visitorAccount({ account_id: OTHER_ID })] }), { legend: 0, marks: 0 });
+  assert.deepEqual(time(), { legend: 1, marks: 1 });
+  assert.doesNotMatch(text(overview()), /Runs out/);
+  assert.deepEqual(time({ files: [visitorAccount(), visitorAccount({ account_id: OTHER_ID })] }), { legend: 0, marks: 0 });
 });
 
 test("an overview without a plan or any account quota stays calm", () => {
@@ -294,10 +294,10 @@ test("without a plan, quotas per model group stand in for general ones", () => {
   const account = (id, ...quota) => visitorAccount({ account_id: id, category: "antigravity" }, { plan: "Pro", quota });
   const files = [account(ID, row("Gemini Models", 80), row("Claude & GPT Models", 30), row("Other", null))];
   const [card] = overview({ files });
-  assert.match(text(card), /Claude.* Weekly limit.* 30 %.*Scope Antigravity Pro.*Gemini.* Weekly limit.* 80 %/);
+  assert.match(text(card), /Claude.* Weekly limit Antigravity Pro.* 30 %.*Gemini.* Weekly limit Antigravity Pro.* 80 %/);
   assert.doesNotMatch(text(card), /No account quota|Other|Account weekly quota/);
   const several = text(overview({ files: [...files, account(OTHER_ID, row("Gemini Models", 40), row("Claude & GPT Models", 90))] }));
-  assert.match(several, / 60 %.*Average of 2 accounts.* 60 %/);
+  assert.match(several, /2 accounts.* 60 % left on average.*2 accounts.* 60 % left on average/);
   const monthly = weekly(55, { label: "Monthly limit", label_message: { message_key: "backend.monthly_limit" }, window_seconds: 30 * 86400 });
   assert.match(text(overview({ files: [visitorAccount({}, { quota: [monthly] })] })), /Monthly limit.*55 %/);
   assert.match(text(overview({ files: [visitorAccount({}, { quota: [weekly(40), row("Gemini Models", 5)] })] })), /^(?!.* 5 %).*40 %/);
@@ -321,30 +321,73 @@ test("a bound plan keeps its block, its count of accounts and its concurrency", 
   }
 });
 
-test("an account's usage reads as this key's next to the account's remaining quota", async () => {
-  const history = { from: soon(-720), to: soon(0), usage, windows: [{
+// One account whose weekly window is 60% used, as each visitor history setting makes the server answer it.
+async function accountPanel(visitor_history, { estimate, created_at = soon(-24 * 90) } = {}) {
+  const used = { tokens: 600, cost_usd: 77, charged_in: "USD" };
+  const history = { from: soon(-720), to: soon(0), usage: { ...usage, cost_usd: 90, charged_in: "USD" }, windows: [{
     label: "Weekly limit", label_message: { message_key: "backend.weekly_limit" },
-    periods: [{ start: soon(-96), reset_at: soon(72), used_percent: 60, usage: none, usage_query: { account_id: ID } }]
+    periods: [{ start: soon(-96), reset_at: soon(72), used_percent: 60, usage: used, usage_query: { account_id: ID } }]
   }] };
   const p = page("account", { "visitor:/auth-files/history": history, "visitor:/usage/models": { models: [] }, "visitor:/analysis": analysisAnswer });
-  // Fields that an older or other response might carry must not surface.
-  p.set("resources.account.profile.value", { tracked: true, identity: {}, visitor_history: "full", show_auth_estimates: true });
-  const file = visitorAccount({}, { quota: [weekly(40, {
-    used: 60, limit: 100, currency: "USD", estimate: { used_percent: 60, used: { ...none, cost_usd: 77 }, full: { ...none, cost_usd: 128 }, own_share: 0.25 }
-  })] });
-  p.set("authFilesQueries.account.value", [file]);
+  p.set("resources.account.profile.value", { tracked: true, identity: {}, visitor_history, created_at, ...(visitor_history !== "key_scoped" && { show_auth_estimates: true }) });
+  p.set("authFilesQueries.account.value", [visitorAccount({}, { quota: [weekly(40, { usage: used, ...(estimate && { estimate }) })] })]);
   plainCharts(p);
   p.run('currentTab = "overview"; $("visitor-panel").open = true;');
+  p.set("resources.account.subscription.value", { subscription: unbound, concurrency: { limit: 0, current: 0 } });
+  p.call("renderVisitorQuota");
   p.call("openVisitorAccount", ID);
   await p.run("loadVisitorAccount()");
-  const body = text(p.target("visitor-panel-body").children);
-  assert.match(body, /40 % left/);
-  assert.match(body, /This key, this period\s+\$0\.00/);
-  assert.match(body, /This key, 30 days/);
-  assert.match(body, /This key: \$0\.00.*This key: Tokens\s+This key: Cost/);
-  assert.doesNotMatch(body, /estimate|share|All keys|\$77|\$128|\$60|25%/i);
-  p.call("renderVisitorAccounts");
-  assert.match(text(p.call("visitorAccountUsage", file)), /This key, 30 days/);
+  return { ...p, body: () => p.target("visitor-panel-body").children, account: () => text(p.call("visitorAccountUsage", p.run("authFilesQueries.account.value[0]"))) };
+}
+const ESTIMATE = { used_percent: 60, used: { tokens: 600, cost_usd: 77, charged_in: "USD" }, full: { tokens: 1000, cost_usd: 128, charged_in: "USD" } };
+
+test("the account history settings show the account's usage with its estimate", async () => {
+  for (const [mode, created_at, label] of [["full", soon(-24), "Account, 30 days"], ["since_created", undefined, "Account, 30 days"], ["since_created", soon(-240), "Account since "]]) {
+    const p = await accountPanel(mode, { estimate: ESTIMATE, created_at });
+    for (const place of [p.body(), p.target("visitor-quota").children]) {
+      const shown = text(place);
+      assert.match(shown, /40 % left\s+Est\. left\s+·\s+Full ≈ \$128\.00\s+≈ \$51\.00\s+Used\s+600 Token\s+\$77\.00/);
+      assert.equal(withClass(place, "visitor-switch").length, 1, "both places have the switch");
+      assert.doesNotMatch(shown, /Used by this key|other keys/i);
+    }
+    const body = text(p.body());
+    assert.ok(body.includes(label), body);
+    assert.ok(p.account().includes(label));
+    assert.match(body, /Account: \$77\.00.*Account: Tokens\s+Account: Cost/);
+    assert.match(body, /Token activity This key/, "the charts count this key alone");
+  }
+});
+
+test("the setting for this key alone shows its own usage and no estimate", async () => {
+  // An estimate that an answer carried anyway must not surface.
+  const p = await accountPanel("key_scoped", { estimate: ESTIMATE });
+  for (const place of [p.body(), p.target("visitor-quota").children]) {
+    assert.match(text(place), /40 % left\s+Used by this key\s+600 Token\s+\$77\.00/);
+    assert.equal(withClass(place, "visitor-switch").length + withClass(place, "visitor-estimate").length, 0);
+    assert.doesNotMatch(text(place), /estimate|Est\.|≈|\$128|Account(:|,| since)/i);
+  }
+  assert.match(text(p.body()), /This key, 30 days.*This key: \$77\.00.*This key: Tokens\s+This key: Cost/);
+  assert.match(p.account(), /This key, 30 days/);
+});
+
+test("the estimate switch repaints nothing, so the page behind an account keeps still", async () => {
+  const p = await accountPanel("since_created", { estimate: ESTIMATE });
+  const classes = [];
+  p.run("document.body").classList.toggle = (name, on) => classes.push([name, on]);
+  const before = [p.body(), p.target("visitor-quota").children, p.target("visitor-account-list").children];
+  const input = find(withClass(p.body(), "visitor-switch"), ({ tag }) => tag === "input")[0];
+  assert.equal(input.attrs.checked, false, "off until the visitor turns it on");
+  input.attrs.onchange({ currentTarget: { checked: true } });
+  assert.deepEqual(classes, [["visitor-estimates", true]]);
+  assert.equal(p.run("visitorEstimating()"), true);
+  [p.body(), p.target("visitor-quota").children, p.target("visitor-account-list").children].forEach((children, index) => assert.equal(children, before[index]));
+});
+
+test("a window without usage keeps its place for the estimate and says why it is empty", async () => {
+  const p = await accountPanel("full");
+  const [money] = withClass(p.body(), "visitor-estimate");
+  assert.match(text(money), /Est\. left\s+—/);
+  assert.equal(String(money.attrs["data-tip"]), catalogs.en["ui.quota_estimate_unavailable"]);
 });
 
 test("a provider shows its label, type, balance and this key's usage", () => {
@@ -378,10 +421,23 @@ test("the admin account row keeps its estimate, without a share for one key", ()
   assert.doesNotMatch(row, /This key/);
 });
 
-test("nothing is left of the visitor history option", () => {
-  const sources = scripts.map(({ source }) => source).join("\n");
-  assert.doesNotMatch(sources, /visitor_history|visitor-history|show_auth_estimates|own_share|denied_credentials|provider_wide/);
-  for (const catalog of Object.values(catalogs)) assert.deepEqual(Object.keys(catalog).filter((key) => key.startsWith("ui.visitor_history")), []);
+test("administrators choose what a key's page counts, starting from the key's creation", async () => {
+  const p = page("admin", { "admin:/keys/visitor-history": { view: { keys: [] } } });
+  const key = { scope: "scope-1", preview: "sk-dum…0001", label: "Team", in_config: true, unlimited: true, windows: [], route_bindings: { route_ids: [], models: [], credential_ids: [], credential_providers: [] } };
+  const select = (view) => {
+    p.run('currentTab = "keys"; rendered = null; renderCollection = (target, rows, { render }) => { rendered = rows.map(render); }; renderKeyGuard = renderKeyRoutes = refreshHostGroupReport = refreshGuardSync = () => {};');
+    p.set("resources.admin.plans.value", []);
+    p.set("resources.admin.keys.value", [view]);
+    p.call("renderKeys");
+    return find(p.run("rendered"), ({ tag, attrs }) => tag === "ui-select" && String(attrs["aria-label"]) === "Visitor history for Team")[0];
+  };
+  const chosen = (node) => node.children.filter(({ attrs }) => attrs.selected).map(({ attrs }) => attrs.value);
+  assert.deepEqual(select(key).children.map(({ attrs }) => attrs.value), ["since_created", "full", "key_scoped"]);
+  assert.deepEqual(chosen(select(key)), ["since_created"]);
+  const node = select({ ...key, visitor_history: "key_scoped" });
+  assert.deepEqual(chosen(node), ["key_scoped"]);
+  await node.attrs.onchange({ target: { value: "full" } });
+  assert.deepEqual(p.calls, ["host POST admin:/keys/visitor-history?view=1"]);
 });
 
 test("a usage row filters every request of its page until its chip or a second click clears it", async () => {
@@ -582,7 +638,7 @@ test("an account's trend and activity are read by account_id and belong to the o
   const bars = () => find(body(), ({ tag }) => tag === "bars").map((node) => node.children.reduce((sum, value) => sum + value, 0));
   p.call("openVisitorAccount", ID);
   await settled();
-  assert.match(text(body()), /Cost trend Loading.*Token activity 26 weeks Loading/);
+  assert.match(text(body()), /Cost trend This key Loading.*Token activity This key\s+·\s+26 weeks Loading/);
   p.call("openVisitorAccount", OTHER_ID);
   await settled();
   const sent = waiting.map(([path]) => parameters(path));
@@ -599,7 +655,7 @@ test("an account's trend and activity are read by account_id and belong to the o
   p.call("openVisitorAccount", ID);
   assert.deepEqual(bars(), [], "nothing of the previous account shows while the next one loads");
   await settled();
-  assert.match(text(body()), /^analysis failed Retry.*Cost trend Failed to load data.*Token activity 26 weeks Failed to load data/);
+  assert.match(text(body()), /^analysis failed Retry.*Cost trend This key Failed to load data.*Token activity This key\s+·\s+26 weeks Failed to load data/);
   answer = analysisAnswer;
   find(body(), ({ tag }) => tag === "notice")[0].children[1].attrs.onclick();
   await settled();

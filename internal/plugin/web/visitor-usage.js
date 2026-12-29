@@ -239,7 +239,7 @@ function renderVisitorKpis(view, redraw) {
 }
 
 // Without a redraw the bars show their values but cannot be picked.
-function renderVisitorTrend({ analysis: { value: analysis }, filter }, { redraw, detailed = false }) {
+function renderVisitorTrend({ analysis: { value: analysis }, filter, note }, { redraw, detailed = false }) {
   const chargedIn = analysis.summary.cost.charged_in;
   const { label, format } = VISITOR_METRICS[visitorMetric()];
   const { daily, points } = visitorTrendPoints(analysis);
@@ -260,7 +260,7 @@ function renderVisitorTrend({ analysis: { value: analysis }, filter }, { redraw,
     from: new Date(points[first].time).toISOString(),
     to: new Date(points[last + 1]?.time ?? Math.min(Date.now(), Date.parse(analysis.usage_query.to))).toISOString()
   });
-  return visitorCard(title, {
+  return visitorCard([title, note && visitorNote(note)], {
     className: "visitor-trend",
     extra: el(
       "div",
@@ -476,27 +476,33 @@ function renderVisitorTokens(view) {
 function renderVisitorActivity(view) {
   const query = view.activity;
   const mode = visitorChoice("activity", "day");
-  const card = visitorCard([m("visitor.token_activity"), visitorNote(m("visitor.weeks", { count: VISITOR_ACTIVITY_WEEKS }))], {
-    extra: segmentedControl(
-      m("visitor.activity_unit"),
-      [
-        ["day", m("visitor.daily")],
-        ["week", m("visitor.weekly")],
-        ["total", m("visitor.cumulative")]
-      ].map(([value, label]) => ({ value, label })),
-      mode,
-      (value) => {
-        setVisitorChoice("activity", value);
-        card.replaceWith(renderVisitorActivity(view));
-      }
-    ),
-    body: query.value
-      ? [
-          visitorHeatmap(query.value, { label: m("visitor.token_activity"), mode, format: (value) => tokens(value) }),
-          renderVisitorPeaks(query.value)
-        ]
-      : el("div", { class: "visitor-cell visitor-none" }, query.error ? m("ui.failed_to_load_data") : m("ui.loading"))
-  });
+  const card = visitorCard(
+    [
+      m("visitor.token_activity"),
+      visitorNote([view.note, view.note && DISPLAY_SEPARATOR, m("visitor.weeks", { count: VISITOR_ACTIVITY_WEEKS })])
+    ],
+    {
+      extra: segmentedControl(
+        m("visitor.activity_unit"),
+        [
+          ["day", m("visitor.daily")],
+          ["week", m("visitor.weekly")],
+          ["total", m("visitor.cumulative")]
+        ].map(([value, label]) => ({ value, label })),
+        mode,
+        (value) => {
+          setVisitorChoice("activity", value);
+          card.replaceWith(renderVisitorActivity(view));
+        }
+      ),
+      body: query.value
+        ? [
+            visitorHeatmap(query.value, { label: m("visitor.token_activity"), mode, format: (value) => tokens(value) }),
+            renderVisitorPeaks(query.value)
+          ]
+        : el("div", { class: "visitor-cell visitor-none" }, query.error ? m("ui.failed_to_load_data") : m("ui.loading"))
+    }
+  );
   return card;
 }
 
