@@ -104,17 +104,23 @@ func TestVisitorLabelsAgreeWithRequestEvents(t *testing.T) {
 func TestVisitorUsageQueriesReadTheSameUsage(t *testing.T) {
 	app, _ := sharedAccountsApp(t, true)
 	id := contractAccountID(accountTestKeyA, fixtureSharedIndex)
-	history := visitorJSON(t, app, routeAuthFileHistory, accountTestKeyA, url.Values{"account_id": {id}})
-	for _, window := range history["windows"].([]any) {
-		for _, item := range window.(map[string]any)["periods"].([]any) {
-			period := item.(map[string]any)
-			query := url.Values{}
-			for name, value := range period["usage_query"].(map[string]any) {
-				query.Set(name, fmt.Sprint(value))
-			}
-			models := visitorJSON(t, app, routeUsageModels, accountTestKeyA, query)["models"].([]any)
-			if len(models) != 1 || models[0].(map[string]any)["input_tokens"] != period["usage"].(map[string]any)["tokens"] {
-				t.Errorf("models of %v = %v, want %v", query, models, period["usage"])
+	for mode, count := range map[string]int{billing.VisitorHistoryKeyScoped: 1, billing.VisitorHistoryFull: 2} {
+		setVisitorHistory(t, app, mode)
+		history := visitorJSON(t, app, routeAuthFileHistory, accountTestKeyA, url.Values{"account_id": {id}})
+		for _, window := range history["windows"].([]any) {
+			for _, item := range window.(map[string]any)["periods"].([]any) {
+				period := item.(map[string]any)
+				query := url.Values{}
+				for name, value := range period["usage_query"].(map[string]any) {
+					query.Set(name, fmt.Sprint(value))
+				}
+				models, tokens := visitorJSON(t, app, routeUsageModels, accountTestKeyA, query)["models"].([]any), 0.0
+				for _, model := range models {
+					tokens += model.(map[string]any)["input_tokens"].(float64)
+				}
+				if len(models) != count || tokens != period["usage"].(map[string]any)["tokens"] {
+					t.Errorf("%s: models of %v = %v, want %v", mode, query, models, period["usage"])
+				}
 			}
 		}
 	}
@@ -173,7 +179,7 @@ func TestUntrackedKeyReadsNoAccountData(t *testing.T) {
 				t.Errorf("GET %s = %d %s", call.path, response.StatusCode, response.Body)
 			}
 		default:
-			assertVisitorBody(t, response.Body, true)
+			assertVisitorBody(t, response.Body, true, false)
 			if strings.Contains(string(response.Body), fixtureSharedEmail) || strings.Contains(string(response.Body), "Relay One") {
 				t.Errorf("GET %s = %s", call.path, response.Body)
 			}

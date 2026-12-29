@@ -51,7 +51,7 @@ type quotaRow struct {
 	Estimate *quotaEstimate `json:"estimate,omitempty"`
 }
 
-// quotaEstimate tells what the whole account used, so visitors never read it.
+// quotaEstimate tells what the whole account used, so only visitors whose page counts the whole account read it.
 type quotaEstimate struct {
 	UsedPercent float64            `json:"used_percent"`
 	Used        billing.UsageTotal `json:"used"`

@@ -301,10 +301,10 @@ type quotaPeriodView struct {
 	UsageQuery  billing.UsageQuery     `json:"usage_query"`
 }
 
-// Each listed period carries its whole usage, even from before the 30 days. One key's usage stops there.
-func (a *App) readAuthFileHistory(credential quotaCredential, scope string) (authFileHistoryResponse, error) {
+// Each listed period carries its whole usage, even from before the range. One key's usage stops after 30 days.
+func (a *App) readAuthFileHistory(credential quotaCredential, scope string, from time.Time) (authFileHistoryResponse, error) {
 	now := a.store.Now()
-	response := authFileHistoryResponse{From: now.Add(-quotaHistoryRange), To: now, Windows: []quotaWindowView{}}
+	response := authFileHistoryResponse{From: from, To: now, Windows: []quotaWindowView{}}
 	stats, err := a.store.CredentialUsageStats([]string{credential.authIndex}, scope, response.From, now)
 	if err != nil {
 		return response, err

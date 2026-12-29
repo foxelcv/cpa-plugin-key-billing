@@ -272,7 +272,7 @@ func TestAnalysisAccountFilterMatchesAccountUsage(t *testing.T) {
 		for id, account := range accounts {
 			query := url.Values{"account_id": {id}, "from": period["from"], "to": period["to"]}
 			response := callVisitor(t, app, routeAnalysis, accountTestKeyA, query, nil)
-			assertVisitorBody(t, response.Body, true)
+			assertVisitorBody(t, response.Body, true, false)
 			var analysis billing.AnalysisView
 			if err := json.Unmarshal(response.Body, &analysis); err != nil || response.StatusCode != http.StatusOK {
 				t.Fatalf("%s: analysis of %v = %d %s", name, account["title"], response.StatusCode, response.Body)

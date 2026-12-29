@@ -59,7 +59,7 @@ func (a *App) authFiles(req ManagementRequest, access viewAccess) ManagementResp
 		if hasAdministratorSelector(req.Query) {
 			return viewJSONError(access, http.StatusBadRequest, "invalid", "Invalid auth file identifier")
 		}
-		from, includeWeight = a.visitorAccountFrom(from, to), false
+		from, includeWeight = a.visitorUsage(access).from(from, to), false
 	}
 	files, errList := a.readAuthFileViews(access, from, to, includeWeight)
 	if errList != nil {
@@ -72,17 +72,6 @@ func (a *App) authFiles(req ManagementRequest, access viewAccess) ManagementResp
 		return viewJSON(access, http.StatusOK, newVisitorAccountList(access.Scope, files))
 	}
 	return viewJSON(access, http.StatusOK, authFileListResponse{Files: files})
-}
-
-// A visitor reads at most quotaHistoryRange of an account's usage. A range that ended before then holds nothing.
-func (a *App) visitorAccountFrom(from, to time.Time) time.Time {
-	if earliest := a.store.Now().Add(-quotaHistoryRange); from.Before(earliest) {
-		from = earliest
-	}
-	if !to.IsZero() && to.Before(from) {
-		return to
-	}
-	return from
 }
 
 func (a *App) authQuota(req ManagementRequest, access viewAccess) ManagementResponse {
@@ -101,7 +90,7 @@ func (a *App) authQuota(req ManagementRequest, access viewAccess) ManagementResp
 		return viewErrorResponse(access, errSave)
 	}
 	credential := quotaCredential{selected.AuthIndex, authCategory(selected.Provider)}
-	quotas, errCurrent := a.currentQuotas(access.usageScope(), []quotaCredential{credential})
+	quotas, errCurrent := a.currentQuotas(a.visitorUsage(access).Scope, []quotaCredential{credential})
 	if errCurrent != nil {
 		return viewErrorResponse(access, errCurrent)
 	}
@@ -119,7 +108,8 @@ func (a *App) authFileHistory(req ManagementRequest, access viewAccess) Manageme
 	if selected == nil {
 		return failure
 	}
-	history, err := a.readAuthFileHistory(quotaCredential{selected.AuthIndex, authCategory(selected.Provider)}, access.usageScope())
+	policy := a.visitorUsage(access)
+	history, err := a.readAuthFileHistory(quotaCredential{selected.AuthIndex, authCategory(selected.Provider)}, policy.Scope, policy.HistoryFrom)
 	if err != nil {
 		return viewErrorResponse(access, err)
 	}
@@ -269,11 +259,12 @@ func (a *App) readAuthFileViews(access viewAccess, from, to time.Time, includeWe
 		indexes[i] = view.AuthIndex
 		credentials[i] = quotaCredential{view.AuthIndex, view.Category}
 	}
-	usage, errUsage := a.store.CredentialUsageStats(indexes, access.usageScope(), from, to)
+	scope := a.visitorUsage(access).Scope
+	usage, errUsage := a.store.CredentialUsageStats(indexes, scope, from, to)
 	if errUsage != nil {
 		return nil, errUsage
 	}
-	quotas, errQuotas := a.currentQuotas(access.usageScope(), credentials)
+	quotas, errQuotas := a.currentQuotas(scope, credentials)
 	if errQuotas != nil {
 		return nil, errQuotas
 	}
