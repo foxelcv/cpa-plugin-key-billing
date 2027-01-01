@@ -83,13 +83,73 @@ async function writeHostKeysDisabled(scopes, disabled) {
   }
 }
 
+const HOST_KEY_GROUPS = "api-key-credential-groups";
+
+// Applies change(access) to the current access section. The write holds only for the version that was read.
+async function updateHostAccess(change) {
+  for (let attempt = 0; ; attempt++) {
+    const current = await api("GET", HOST_ACCESS_PATH, null, { withETag: true, command: true });
+    if (!current.etag) throw new UIError(m("ui.invalid_server_response"));
+    const write = change(current.payload || {});
+    if (!write) return;
+    try {
+      await api(write.method, HOST_ACCESS_PATH, write.body, { headers: { "If-Match": current.etag }, command: true });
+      return;
+    } catch (error) { if (error.status !== 412 || attempt) throw error; }
+  }
+}
+
+async function addHostAPIKey(key) {
+  if (!(await managementV8())) return api("PATCH", "/v0/management/api-keys", { old: key, new: key });
+  return updateHostAccess((access) => {
+    const keys = access["api-keys"] || [];
+    return keys.some((value) => String(value).trim() === key) ? null : { method: "PATCH", body: { "api-keys": [...keys, key] } };
+  });
+}
+
+// v0 drops a removed key's credential groups and disabled mark by itself. v8 stores what it is given, so all
+// three leave in one write; otherwise a re-added key would silently get its old restrictions back.
+async function removeHostAPIKeys(values) {
+  if (!values.length) return;
+  if (!(await managementV8())) {
+    for (const value of values) await api("DELETE", "/v0/management/api-keys?value=" + encodeURIComponent(value), null);
+    return;
+  }
+  const kept = (value) => !values.includes(String(value).trim());
+  await updateHostAccess((access) => {
+    const body = { ...access, "api-keys": (access["api-keys"] || []).filter(kept) };
+    if (body["disabled-api-keys"]) body["disabled-api-keys"] = body["disabled-api-keys"].filter(kept);
+    if (body[HOST_KEY_GROUPS])
+      body[HOST_KEY_GROUPS] = Object.fromEntries(Object.entries(body[HOST_KEY_GROUPS]).filter(([key]) => kept(key)));
+    return { method: "PUT", body };
+  });
+}
+
+// A host without credential groups has none. Other failures must surface: read as "no groups", a sync would overwrite them.
+async function fetchHostKeyGroups() {
+  const readLegacy = async () => {
+    try { return (await api("GET", "/v0/management/" + HOST_KEY_GROUPS, null))?.[HOST_KEY_GROUPS]; } catch (error) {
+      if (error.status !== 404) throw error;
+      return {};
+    }
+  };
+  const { payload } = await readManagement("config/access/" + HOST_KEY_GROUPS, readLegacy, { unset: {} });
+  return payload || {};
+}
+
+// PATCH merges objects, so the other keys' groups stay as they are.
+async function setHostKeyGroups(key, groups) {
+  if (await managementV8()) return api("PATCH", HOST_ACCESS_PATH, { [HOST_KEY_GROUPS]: { [key]: groups } }, { command: true });
+  return api("PATCH", "/v0/management/" + HOST_KEY_GROUPS, { key, groups });
+}
+
 // CLIProxyAPI owns the keys, so they leave its configuration first (which also drops their credential
 // groups); the plugin then marks them deleted at once, keeping history so a re-added key is restored.
 async function deleteAPIKeys(views) {
   const scopes = new Set(views.map((view) => view.scope));
   const values = [];
   for (const value of await fetchConfiguredAPIKeys()) { if (scopes.has(await callerScope(value))) values.push(value.trim()); }
-  for (const value of values) await api("DELETE", "/v0/management/api-keys?value=" + encodeURIComponent(value), null);
+  await removeHostAPIKeys(values);
   return writeAdmin("POST", "/keys/delete", { scopes: [...scopes] });
 }
 
@@ -649,11 +709,7 @@ const hostGroupState = { report: new Map(), loading: false, loadedAt: 0 };
 const HOST_GROUP_REPORT_TTL_MS = 60000;
 
 async function hostKeyGroups() {
-  const [configured, result] = await Promise.all([
-    fetchConfiguredAPIKeys(),
-    api("GET", "/v0/management/api-key-credential-groups", null).catch(() => ({}))
-  ]);
-  const groups = result["api-key-credential-groups"] || {};
+  const [configured, groups] = await Promise.all([fetchConfiguredAPIKeys(), fetchHostKeyGroups()]);
   const byScope = new Map();
   for (const raw of configured) {
     const key = raw.trim();
@@ -735,7 +791,7 @@ async function syncKeyHostGroups(views, bindings) {
     try {
       if (!groups.length) {
         groups = [hostGroupName(view)];
-        await api("PATCH", "/v0/management/api-key-credential-groups", { key: entry.key, groups });
+        await setHostKeyGroups(entry.key, groups);
       }
       const result = await plugin("POST", "/keys/host-groups/sync", { scope: view.scope, group: groups[0] }, { command: true });
       added += (result.added || []).length;

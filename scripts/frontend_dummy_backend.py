@@ -24,6 +24,7 @@ UI_INCLUDE = re.compile(r"/\*([a-z0-9-]+\.(?:css|js))\*/")
 API_BASE = "/v0/management/plugins/cpa-key-billing"
 RESOURCE_BASE = "/v0/resource/plugins/cpa-key-billing"
 CONFIG_API_KEYS = "/v8/management/config/api-keys"
+CONFIG_ACCESS = "/v8/management/config/access"
 NOW = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
 CALLER_SCOPE_SALT = b"cli-proxy-api:caller-scope:v1\0"
 
@@ -2410,8 +2411,10 @@ def payload_for(path, query):
             {**price, "provider_id": "demo", "model_id": model, "is_canonical": True}
             for model, price in REFERENCE_PRICES.items() if term in model.lower()
         ]}
-    if path in ("/v0/management/api-keys", "/v8/management/config/access/api-keys"):
+    if path in ("/v0/management/api-keys", CONFIG_ACCESS, CONFIG_ACCESS + "/api-keys"):
         keys = [api_key for api_key in LIVE_API_KEYS if api_key not in REMOVED_API_KEYS]
+        if path == CONFIG_ACCESS:
+            return {"api-keys": keys}
         return {"api-keys": keys} if path.startswith("/v0/") else keys
     if path == "/v1/models":
         return {"data": [{"id": row["model_id"]} for row in PRICES if row.get("in_models")] + [
@@ -2576,7 +2579,7 @@ class Handler(BaseHTTPRequestHandler):
         if payload is None:
             self.send_json(404, {"error": {"message": "dummy backend: route not found"}})
             return
-        self.send_json(200, payload, strong_etag(payload) if parsed.path == CONFIG_API_KEYS else "")
+        self.send_json(200, payload, strong_etag(payload) if parsed.path in (CONFIG_API_KEYS, CONFIG_ACCESS) else "")
 
     def do_POST(self):
         self.handle_mutation()
@@ -2802,6 +2805,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, {})
         elif route == ("DELETE", "/v0/management/api-keys"):
             REMOVED_API_KEYS.add(parse_qs(parsed.query).get("value", [""])[0])
+            self.send_json(200, {"status": "ok"})
+        elif route == ("PUT", CONFIG_ACCESS):
+            etag = strong_etag(payload_for(CONFIG_ACCESS, {}))
+            if self.headers.get("If-Match") not in (None, "*", etag):
+                self.send_json(412, {"error": "precondition_failed"}, etag)
+                return
+            REMOVED_API_KEYS.update(set(LIVE_API_KEYS) - set(json.loads(request_body or b"{}").get("api-keys", [])))
             self.send_json(200, {"status": "ok"})
         elif route == ("POST", f"{API_BASE}/keys/delete"):
             scopes = set(json.loads(request_body or b"{}").get("scopes", []))
