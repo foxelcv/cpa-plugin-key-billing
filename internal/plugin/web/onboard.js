@@ -181,7 +181,7 @@ async function loadOnboardContext() {
     api("GET", "/v8/management/credentials", null),
     api("GET", "/v8/management/account-groups", null).catch(() => ({ groups: [] })),
     plugin("GET", "/onboard/presets").catch(() => ({ presets: [], default_id: "" })),
-    api("GET", "/v0/management/api-key-credential-groups", null).catch(() => ({})),
+    fetchHostKeyGroups(),
     plugin("GET", "/keys"),
     plugin("GET", "/plans")
   ]);
@@ -198,7 +198,7 @@ async function loadOnboardContext() {
     panelGroups: groups.groups || [],
     custom: presets.presets || [],
     defaultID: presets.default_id || "",
-    cgroups: cgroups["api-key-credential-groups"] || {},
+    cgroups,
     keys: keys.keys || [],
     plans: plans.plans || []
   };
@@ -623,11 +623,11 @@ async function runOnboardEntry(entry, form) {
   const configured = (await fetchConfiguredAPIKeys()).map((k) => k.trim());
   if (!key) key = onboardKey();
   if (!configured.includes(key)) {
-    await api("PATCH", "/v0/management/api-keys", { old: key, new: key });
+    await addHostAPIKey(key);
     configured.push(key);
     onboardStep(m("ui.onboard_step_key_added_value", { v0: key.slice(0, 6) + "…" + key.slice(-4) }), "ok");
   }
-  await api("PATCH", "/v0/management/api-key-credential-groups", { key, groups: [entry.cg] });
+  await setHostKeyGroups(key, [entry.cg]);
   onboard.ctx.cgroups[key] = [entry.cg];
   onboardStep(m("ui.onboard_step_group_value", { v0: entry.cg }), "ok");
   const sub = buildSubscription(form);
